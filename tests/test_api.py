@@ -389,24 +389,23 @@ class TestConcurrentRunIsolation:
                 requires_knowledge=False,
             ),
         )
-        monkeypatch.setattr(
-            "backend.graph.nodes.generate_code_changes",
-            lambda user_request, plan, knowledge: DeveloperResult(
-                summary=f"Fix for: {user_request}",
-                changes=[
-                    FileChange(
-                        # Distinct per-request path (not shared between Run
-                        # A and Run B) so each run's diff is unambiguously
-                        # its own, not a race on the same file.
-                        file_path=f"src/isolation_check_{user_request.replace(' ', '_')}.py",
-                        change_type="MODIFY",
-                        content=f"# {user_request}\n",
-                        reason="Isolation check fix",
-                    )
-                ],
-                requires_testing=True,
-            ),
+        fake_dev = lambda user_request, plan, knowledge: DeveloperResult(
+            summary=f"Fix for: {user_request}",
+            changes=[
+                FileChange(
+                    # Distinct per-request path (not shared between Run
+                    # A and Run B) so each run's diff is unambiguously
+                    # its own, not a race on the same file.
+                    file_path=f"src/isolation_check_{user_request.replace(' ', '_')}.py",
+                    change_type="MODIFY",
+                    content=f"# {user_request}\n",
+                    reason="Isolation check fix",
+                )
+            ],
+            requires_testing=True,
         )
+        monkeypatch.setattr("backend.graph.nodes.generate_code_changes", fake_dev)
+        monkeypatch.setattr("backend.agents.developer.generate_code_changes", fake_dev)
         monkeypatch.setattr(
             "backend.graph.nodes.review_code_changes",
             lambda user_request, plan, developer_result: QAResult(

@@ -121,6 +121,18 @@ class RunStatusResponse(BaseModel):
         default=None,
         description="GitHub Pull Request status (e.g. PUBLISHED, DRAFT, FAILED), if applicable.",
     )
+    node_telemetry: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Per-node LLM provider, model, latency, and failover execution records.",
+    )
+    rag_context: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Retrieved RAG chunks with RRF scores, evaluation confidence, and query rewrites.",
+    )
+    sandbox_mode: Optional[str] = Field(
+        default=None,
+        description="Active sandbox execution backend (docker_remote, demo_local, local, etc.).",
+    )
 
 
 class CancelRunRequest(BaseModel):

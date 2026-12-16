@@ -17,6 +17,7 @@ interface PipelineStepperProps {
   prNumber?: number | null;
   prUrl?: string | null;
   prStatus?: string | null;
+  revisionCount?: number;
 }
 
 interface StepDef {
@@ -26,16 +27,16 @@ interface StepDef {
 }
 
 const STEPS: StepDef[] = [
-  { key: 'router', name: 'Router', icon: <GitBranch size={14} /> },
-  { key: 'planner', name: 'Planner', icon: <Brain size={14} /> },
-  { key: 'knowledge', name: 'RAG', icon: <Search size={14} /> },
-  { key: 'developer', name: 'Developer', icon: <FileCode size={14} /> },
-  { key: 'qa', name: 'QA Sandbox', icon: <ShieldCheck size={14} /> },
-  { key: 'revision', name: 'Revision', icon: <Wrench size={14} /> },
-  { key: 'git_prepare', name: 'Git VCS', icon: <Layers size={14} /> },
-  { key: 'approval', name: 'Approval Gate', icon: <PauseCircle size={14} /> },
-  { key: 'commit', name: 'Commit', icon: <CheckCircle2 size={14} /> },
-  { key: 'pr', name: 'PR Publish', icon: <GitBranch size={14} /> },
+  { key: 'router', name: 'Router', icon: <GitBranch size={13} /> },
+  { key: 'planner', name: 'Planner', icon: <Brain size={13} /> },
+  { key: 'knowledge', name: 'RAG', icon: <Search size={13} /> },
+  { key: 'developer', name: 'Developer', icon: <FileCode size={13} /> },
+  { key: 'qa', name: 'QA Sandbox', icon: <ShieldCheck size={13} /> },
+  { key: 'revision', name: 'Revision', icon: <Wrench size={13} /> },
+  { key: 'git_prepare', name: 'Git VCS', icon: <Layers size={13} /> },
+  { key: 'approval', name: 'Approval Gate', icon: <PauseCircle size={13} /> },
+  { key: 'commit', name: 'Commit', icon: <CheckCircle2 size={13} /> },
+  { key: 'pr', name: 'PR Publish', icon: <GitBranch size={13} /> },
 ];
 
 export const PipelineStepper: React.FC<PipelineStepperProps> = ({
@@ -44,6 +45,7 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
   prNumber,
   prUrl,
   prStatus,
+  revisionCount = 0,
 }) => {
   const normStatus = (status || 'CREATED').toUpperCase();
   const activeNode = currentNode ? currentNode.toLowerCase() : (normStatus === 'RUNNING' ? 'router' : '');
@@ -74,7 +76,17 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
     activeNode === 'pr';
 
   return (
-    <div className="stepper-container" style={{ padding: '8px 0', gap: '6px' }}>
+    <div
+      className="stepper-container"
+      style={{
+        padding: '6px 0',
+        gap: '6px',
+        overflowX: 'auto',
+        scrollbarWidth: 'thin',
+      }}
+      role="region"
+      aria-label="Autonomous execution pipeline stages"
+    >
       {STEPS.map((step, idx) => {
         let stateClass = 'pending';
         let statusBadge = '○';
@@ -100,7 +112,7 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
             subLabel = 'Not published';
           }
         } else {
-          // Pre-PR pipeline stages (Router through Commit) retain existing behavior
+          // Pre-PR pipeline stages (Router through Commit)
           if (normStatus === 'COMPLETED' || idx < targetIdx) {
             stateClass = 'completed';
             statusBadge = '✓';
@@ -118,37 +130,73 @@ export const PipelineStepper: React.FC<PipelineStepperProps> = ({
           }
         }
 
+        // Add contextual revision attempt indicator if revisions occurred
+        if (step.key === 'revision' && revisionCount > 0 && stateClass !== 'pending') {
+          subLabel = `Attempt ${revisionCount}/3`;
+        }
+
+        const stepNum = idx + 1 < 10 ? `0${idx + 1}` : `${idx + 1}`;
+
         return (
           <div
             key={step.key}
             data-testid={`step-${step.key}`}
             className={`step-node ${stateClass}`}
-            title={step.key === 'pr' && prUrl ? prUrl : undefined}
+            title={step.key === 'pr' && prUrl ? prUrl : `${step.name} Stage`}
+            tabIndex={0}
+            role="group"
+            aria-label={`${stepNum}. ${step.name} - Status: ${stateClass}`}
             style={{
               flex: '1 1 0',
-              minWidth: '100px',
+              minWidth: '95px',
               padding: '8px 10px',
               borderWidth: '1px',
               borderStyle: 'solid',
+              borderRadius: 'var(--radius-md)',
+              transition: 'all var(--transition-fast)',
+              position: 'relative',
             }}
           >
             <div className="step-node-header">
-              <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                 {step.icon}
-                <span>0{idx + 1}</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10px', opacity: 0.85 }}>
+                  {stepNum}
+                </span>
               </span>
-              <span style={{ fontWeight: 700 }}>{statusBadge}</span>
+              <span
+                style={{
+                  fontWeight: 700,
+                  fontSize: '11px',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                {statusBadge}
+              </span>
             </div>
-            <div className="step-node-title" style={{ marginTop: '2px', fontSize: '11px' }}>
+            <div
+              className="step-node-title"
+              style={{
+                marginTop: '4px',
+                fontSize: '11px',
+                fontWeight: 600,
+                letterSpacing: '0.02em',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
               {step.name}
             </div>
             {subLabel && (
               <div
                 style={{
                   fontSize: '9px',
-                  marginTop: '2px',
+                  marginTop: '3px',
                   fontWeight: 500,
+                  fontFamily: 'var(--font-mono)',
                   opacity: stateClass === 'pending' ? 0.7 : 0.95,
+                  whiteSpace: 'nowrap',
                 }}
               >
                 {subLabel}

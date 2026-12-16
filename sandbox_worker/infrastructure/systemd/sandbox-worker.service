@@ -1,0 +1,36 @@
+[Unit]
+Description=Sandbox Worker (untrusted code execution API)
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=sandboxworker
+Group=sandboxworker
+WorkingDirectory=/opt/sandbox-worker
+EnvironmentFile=/opt/sandbox-worker/env
+ExecStart=/opt/sandbox-worker/venv/bin/python -m sandbox_worker.main
+Restart=on-failure
+RestartSec=3
+# Bind only to localhost - Caddy (systemd unit: caddy.service) is the
+# only thing that should ever reach this port; it terminates TLS on 443
+# and reverse-proxies to 127.0.0.1:8080. The worker itself never listens
+# on a public interface.
+Environment=SANDBOX_WORKER_HOST=127.0.0.1
+Environment=SANDBOX_WORKER_PORT=8080
+
+# Least-privilege hardening for the worker PROCESS itself (separate from,
+# and in addition to, the sandbox execution containers' own hardening).
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/tmp /opt/sandbox-worker
+PrivateTmp=false
+# PrivateTmp=false deliberately: the worker needs /tmp for per-run
+# directories (SANDBOX_WORKER_RUN_ROOT). If you set SANDBOX_WORKER_RUN_ROOT
+# to a dedicated path under /opt/sandbox-worker instead, set PrivateTmp=true
+# and drop /tmp from ReadWritePaths for tighter isolation.
+
+[Install]
+WantedBy=multi-user.target

@@ -27,3 +27,16 @@ htmlcov/
 node_modules/
 dist/
 dist-ssr/
+
+# macOS Metadata
+.DS_Store
+
+# Backup environments & local tool caches
+.venv.windows.bak/
+node_modules.windows.bak/
+.locks.windows.bak/
+.mypy_cache/
+.ruff_cache/
+.worktrees/
+telemetry.db
+

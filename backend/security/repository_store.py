@@ -47,6 +47,7 @@ whether or not the table (or the whole file) exists yet.
 """
 
 import json
+import os
 import sqlite3
 import threading
 from datetime import datetime, timezone
@@ -63,19 +64,26 @@ class RepositoryStore:
 
     def __init__(self, db_path: Optional[str] = None):
         if db_path is None:
-            # Resolved to an absolute path at construction time (not left
-            # as a relative "workspace/..." string) so this long-lived
-            # singleton's on-disk location stays fixed even if the
-            # process's current working directory later changes (e.g.
-            # tests that monkeypatch.chdir(tmp_path) to redirect
-            # workspace-relative repo clones - those must never also
-            # silently redirect this registry to a fresh, uninitialized
-            # SQLite file with no tables).
-            workspace_dir = Path("workspace").resolve()
-            workspace_dir.mkdir(parents=True, exist_ok=True)
-            self.db_path = str(workspace_dir / "repositories.db")
+            env_path = os.getenv("REPOSITORIES_DB_PATH")
+            if env_path and env_path.strip():
+                self.db_path = str(Path(env_path.strip()).resolve())
+            else:
+                # Resolved to an absolute path at construction time (not left
+                # as a relative "workspace/..." string) so this long-lived
+                # singleton's on-disk location stays fixed even if the
+                # process's current working directory later changes (e.g.
+                # tests that monkeypatch.chdir(tmp_path) to redirect
+                # workspace-relative repo clones - those must never also
+                # silently redirect this registry to a fresh, uninitialized
+                # SQLite file with no tables).
+                workspace_dir = Path("workspace").resolve()
+                workspace_dir.mkdir(parents=True, exist_ok=True)
+                self.db_path = str(workspace_dir / "repositories.db")
         else:
             self.db_path = str(Path(db_path).resolve())
+
+        # Ensure parent directory exists before SQLite connection attempt
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
 
         self._lock = threading.RLock()
         self._init_db()
@@ -83,31 +91,48 @@ class RepositoryStore:
     def _get_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000;")
         return conn
 
     def _init_db(self) -> None:
-        with self._lock, self._get_conn() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            self._migrate_legacy_global_key_schema(conn)
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS repositories (
-                    id TEXT NOT NULL,
-                    organization_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    full_name TEXT,
-                    default_branch TEXT NOT NULL DEFAULT 'main',
-                    allowed_branches TEXT NOT NULL,
-                    is_private INTEGER NOT NULL DEFAULT 1,
-                    is_authorized INTEGER NOT NULL DEFAULT 1,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    PRIMARY KEY (organization_id, id)
-                );
-                """
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_repositories_full_name ON repositories (organization_id, full_name);")
-            conn.commit()
+        import time as _time
+
+        last_err: Optional[Exception] = None
+        for attempt in range(6):
+            try:
+                with self._lock, self._get_conn() as conn:
+                    mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                    if not mode_row or str(mode_row[0]).lower() != "wal":
+                        conn.execute("PRAGMA journal_mode=WAL;")
+                    self._migrate_legacy_global_key_schema(conn)
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS repositories (
+                            id TEXT NOT NULL,
+                            organization_id TEXT NOT NULL,
+                            name TEXT NOT NULL,
+                            full_name TEXT,
+                            default_branch TEXT NOT NULL DEFAULT 'main',
+                            allowed_branches TEXT NOT NULL,
+                            is_private INTEGER NOT NULL DEFAULT 1,
+                            is_authorized INTEGER NOT NULL DEFAULT 1,
+                            created_at TEXT NOT NULL,
+                            updated_at TEXT NOT NULL,
+                            PRIMARY KEY (organization_id, id)
+                        );
+                        """
+                    )
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_repositories_full_name ON repositories (organization_id, full_name);")
+                    conn.commit()
+                    return
+            except sqlite3.OperationalError as exc:
+                last_err = exc
+                if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                    _time.sleep(0.05 * (attempt + 1))
+                    continue
+                raise
+        if last_err is not None:
+            raise last_err
 
     def _migrate_legacy_global_key_schema(self, conn: sqlite3.Connection) -> None:
         """

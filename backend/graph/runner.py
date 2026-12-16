@@ -311,6 +311,9 @@ class AgentRunner:
         if approval_status == "COMMIT_FAILED":
             return "FAILED"
         if qa_result is not None and qa_result.status != "PASS" and approval_status != "COMMITTED":
+            from backend.schemas.qa import FailureCategory
+            if getattr(qa_result, "failure_category", None) == FailureCategory.SANDBOX_UNAVAILABLE.value:
+                return "BLOCKED"
             return "FAILED"
 
         return "COMPLETED"
@@ -366,6 +369,83 @@ class AgentRunner:
         except Exception:
             return None
 
+    def _extract_node_telemetry(self, state_snapshot) -> list[Dict[str, Any]]:
+        """Extracts per-node LLM/latency telemetry list from checkpointed state."""
+        if not state_snapshot:
+            return []
+        values: Dict[str, Any] = state_snapshot.values or {}
+        raw = values.get("node_telemetry")
+        if isinstance(raw, list):
+            return [dict(item) for item in raw if isinstance(item, dict)]
+        return []
+
+    def _extract_rag_context(self, state_snapshot) -> Optional[Dict[str, Any]]:
+        """Extracts structured RAG chunks, RRF scores, evaluation, and query rewrites."""
+        if not state_snapshot:
+            return None
+        values: Dict[str, Any] = state_snapshot.values or {}
+        rag_tel = values.get("rag_telemetry")
+        rag_eval = values.get("rag_evaluation")
+        repo_context = values.get("repo_context") or []
+        rag_status = values.get("rag_status")
+
+        if rag_tel is None and rag_eval is None and not repo_context and rag_status is None:
+            return None
+
+        scores = []
+        if rag_tel is not None:
+            scores = getattr(rag_tel, "scores", None) or (rag_tel.get("scores", []) if isinstance(rag_tel, dict) else [])
+
+        chunks = []
+        for idx, chunk in enumerate(repo_context):
+            score = scores[idx] if idx < len(scores) else None
+            if isinstance(chunk, dict):
+                chunks.append({
+                    "file_path": chunk.get("file_path"),
+                    "symbol_name": chunk.get("symbol_name"),
+                    "start_line": chunk.get("start_line", 1),
+                    "end_line": chunk.get("end_line", 1),
+                    "rrf_score": round(float(score), 6) if score is not None else None,
+                })
+            else:
+                chunks.append({
+                    "file_path": getattr(chunk, "file_path", "unknown"),
+                    "symbol_name": getattr(chunk, "symbol_name", None),
+                    "start_line": getattr(chunk, "start_line", 1),
+                    "end_line": getattr(chunk, "end_line", 1),
+                    "rrf_score": round(float(score), 6) if score is not None else None,
+                })
+
+        query_rewrites = []
+        if rag_tel is not None:
+            qr = getattr(rag_tel, "query_rewrite", None) if not isinstance(rag_tel, dict) else rag_tel.get("query_rewrite")
+            if qr:
+                query_rewrites.append(qr)
+
+        eval_payload = None
+        if rag_eval is not None:
+            if isinstance(rag_eval, dict):
+                eval_payload = {
+                    "status": rag_eval.get("status"),
+                    "confidence": rag_eval.get("confidence", rag_eval.get("confidence_score")),
+                    "reason": rag_eval.get("reason", ""),
+                    "missing_context": rag_eval.get("missing_context", []),
+                }
+            else:
+                eval_payload = {
+                    "status": getattr(rag_eval, "status", None),
+                    "confidence": getattr(rag_eval, "confidence", None),
+                    "reason": getattr(rag_eval, "reason", ""),
+                    "missing_context": list(getattr(rag_eval, "missing_context", []) or []),
+                }
+
+        return {
+            "rag_status": rag_status,
+            "chunks": chunks,
+            "rag_evaluation": eval_payload,
+            "query_rewrites": query_rewrites,
+        }
+
     def _build_status_response(
         self,
         run_id: str,
@@ -376,6 +456,8 @@ class AgentRunner:
         pr_url: Optional[str] = None,
         pr_status: Optional[str] = None,
     ) -> RunStatusResponse:
+        from backend.sandbox.runner import get_active_sandbox_mode
+
         return RunStatusResponse(
             run_id=run_id,
             status=status,
@@ -387,6 +469,9 @@ class AgentRunner:
             pr_number=pr_number,
             pr_url=pr_url,
             pr_status=pr_status,
+            node_telemetry=self._extract_node_telemetry(state_snapshot),
+            rag_context=self._extract_rag_context(state_snapshot),
+            sandbox_mode=get_active_sandbox_mode(),
         )
 
 
@@ -834,6 +919,8 @@ class AgentRunner:
                 pr_status=pr_status,
             )
 
+        from backend.sandbox.runner import get_active_sandbox_mode
+
         if is_active and (state_snapshot is None or not state_snapshot.values):
             return RunStatusResponse(
                 run_id=run_id,
@@ -842,6 +929,7 @@ class AgentRunner:
                 pr_number=pr_number,
                 pr_url=pr_url,
                 pr_status=pr_status,
+                sandbox_mode=get_active_sandbox_mode(),
             )
 
         if state_snapshot is None or not state_snapshot.values:
@@ -866,6 +954,9 @@ class AgentRunner:
                 pr_number=pr_number,
                 pr_url=pr_url,
                 pr_status=pr_status,
+                node_telemetry=self._extract_node_telemetry(state_snapshot),
+                rag_context=self._extract_rag_context(state_snapshot),
+                sandbox_mode=get_active_sandbox_mode(),
             )
 
         status = self._derive_status(state_snapshot)

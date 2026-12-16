@@ -4,12 +4,15 @@ Uses SQLite with optimized indexes and tenant-isolated SQL queries.
 """
 
 import json
+import os
+import random
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from backend.observability.sanitizer import sanitize_telemetry_payload
 from backend.schemas.telemetry import (
@@ -45,6 +48,9 @@ _CANCELLATION_COLUMNS = {
 }
 
 
+_UNSET = object()
+
+
 class TelemetryStore:
     """
     Persistent SQLite repository for telemetry, events, and evaluations.
@@ -53,9 +59,13 @@ class TelemetryStore:
 
     def __init__(self, db_path: Optional[str] = None):
         if db_path is None:
-            workspace_dir = Path("workspace")
-            workspace_dir.mkdir(parents=True, exist_ok=True)
-            self.db_path = str(workspace_dir / "telemetry.db")
+            env_path = os.getenv("TELEMETRY_DB_PATH")
+            if env_path:
+                self.db_path = env_path
+            else:
+                workspace_dir = Path("workspace")
+                workspace_dir.mkdir(parents=True, exist_ok=True)
+                self.db_path = str(workspace_dir / "telemetry.db")
         else:
             self.db_path = db_path
 
@@ -63,6 +73,7 @@ class TelemetryStore:
         # while still holding the lock, which would self-deadlock a plain Lock.
         self._lock = threading.RLock()
         self._closed = False
+        self._unresolved_clock: Optional[Callable[[], float]] = None
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -71,6 +82,7 @@ class TelemetryStore:
                 raise RuntimeError("TelemetryStore is closed.")
         conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000;")
         return conn
 
     def close(self) -> None:
@@ -96,9 +108,27 @@ class TelemetryStore:
             return False
 
     def _init_db(self) -> None:
-        with self._lock, self._get_conn() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute(
+        max_attempts = 6
+        with self._lock:
+            for attempt in range(max_attempts):
+                conn = self._get_conn()
+                try:
+                    mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
+                    if (mode_row[0] if mode_row else "").lower() != "wal":
+                        conn.execute("PRAGMA journal_mode=WAL;")
+                    self._init_schema(conn)
+                    return
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if ("locked" in msg or "busy" in msg) and attempt < max_attempts - 1:
+                        time.sleep(0.05 * (2**attempt) + random.uniform(0.0, 0.05))
+                        continue
+                    raise
+                finally:
+                    conn.close()
+
+    def _init_schema(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS runs (
                     run_id TEXT PRIMARY KEY,
@@ -151,10 +181,10 @@ class TelemetryStore:
                     stuck_at TEXT
                 );
                 """
-            )
-            self._migrate_runs_table(conn)
-            conn.execute(
-                """
+        )
+        self._migrate_runs_table(conn)
+        conn.execute(
+            """
                 CREATE TABLE IF NOT EXISTS events (
                     event_id TEXT PRIMARY KEY,
                     run_id TEXT NOT NULL,
@@ -165,9 +195,9 @@ class TelemetryStore:
                     safe_metadata TEXT
                 );
                 """
-            )
-            conn.execute(
-                """
+        )
+        conn.execute(
+            """
                 CREATE TABLE IF NOT EXISTS evaluations (
                     evaluation_id TEXT PRIMARY KEY,
                     organization_id TEXT NOT NULL,
@@ -175,13 +205,33 @@ class TelemetryStore:
                     summary_json TEXT NOT NULL
                 );
                 """
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_stuck ON runs (status, stuck_at);")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_org_created ON runs (organization_id, created_at);")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_org_status ON runs (organization_id, status);")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON events (run_id, timestamp);")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_events_org ON events (organization_id, timestamp);")
-            conn.commit()
+        )
+        conn.execute(
+            """
+                CREATE TABLE IF NOT EXISTS unresolved_executions (
+                    execution_id TEXT PRIMARY KEY,
+                    organization_id TEXT NOT NULL,
+                    run_id TEXT,
+                    command TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    confirmed INTEGER DEFAULT 0,
+                    error_message TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    resolved_at REAL,
+                    is_active INTEGER DEFAULT 1
+                );
+                """
+        )
+        self._migrate_unresolved_table(conn)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_unres_org_created ON unresolved_executions (organization_id, created_at);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_unres_created ON unresolved_executions (created_at);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_stuck ON runs (status, stuck_at);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_org_created ON runs (organization_id, created_at);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_runs_org_status ON runs (organization_id, status);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_run ON events (run_id, timestamp);")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_events_org ON events (organization_id, timestamp);")
+        conn.commit()
 
     def _migrate_runs_table(self, conn: sqlite3.Connection) -> None:
         """Adds any cancellation/watchdog columns missing from an existing
@@ -194,13 +244,223 @@ class TelemetryStore:
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {decl};")
         conn.commit()
 
+    def _migrate_unresolved_table(self, conn: sqlite3.Connection) -> None:
+        """Adds any missing columns to unresolved_executions table."""
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(unresolved_executions);").fetchall()}
+        unresolved_columns = {
+            "organization_id": "TEXT NOT NULL DEFAULT 'default'",
+            "run_id": "TEXT",
+            "command": "TEXT NOT NULL DEFAULT 'unknown'",
+            "status": "TEXT NOT NULL DEFAULT 'unconfirmed'",
+            "confirmed": "INTEGER DEFAULT 0",
+            "error_message": "TEXT",
+            "created_at": "REAL NOT NULL DEFAULT 0.0",
+            "updated_at": "REAL NOT NULL DEFAULT 0.0",
+            "resolved_at": "REAL",
+            "is_active": "INTEGER DEFAULT 1",
+        }
+        for column, decl in unresolved_columns.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE unresolved_executions ADD COLUMN {column} {decl};")
+        conn.commit()
+
     def reset(self) -> None:
         """Clears all records for clean test isolation."""
         with self._lock, self._get_conn() as conn:
             conn.execute("DELETE FROM runs;")
             conn.execute("DELETE FROM events;")
             conn.execute("DELETE FROM evaluations;")
+            conn.execute("DELETE FROM unresolved_executions;")
             conn.commit()
+
+    # =========================================================================
+    # Unresolved Executions CRUD & Lifecycle (B4.1)
+    # =========================================================================
+
+    def set_unresolved_clock(self, clock_fn: Optional[Callable[[], float]]) -> None:
+        """Injects a custom clock function for deterministic TTL testing."""
+        with self._lock:
+            self._unresolved_clock = clock_fn
+
+    def _get_time(self) -> float:
+        if self._unresolved_clock is not None:
+            return float(self._unresolved_clock())
+        return time.time()
+
+    def get_table_columns(self, table_name: str) -> List[Tuple]:
+        """Returns PRAGMA table_info rows for schema validation."""
+        allowed = {"runs", "events", "evaluations", "unresolved_executions"}
+        if table_name not in allowed:
+            raise ValueError(f"Unknown table '{table_name}'")
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(f"PRAGMA table_info({table_name});")
+            return cursor.fetchall()
+
+    def prune_unresolved_executions(self, max_age_seconds: float = 3600.0) -> int:
+        """Prunes records older than max_age_seconds from unresolved_executions."""
+        now = self._get_time()
+        cutoff = now - max_age_seconds
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(
+                "DELETE FROM unresolved_executions WHERE created_at < ?;",
+                (cutoff,),
+            )
+            deleted = cursor.rowcount
+            conn.commit()
+            return deleted
+
+    def record_unresolved_execution(
+        self,
+        execution_id: str,
+        organization_id: str,
+        command: str = "unknown",
+        status: str = "unconfirmed",
+        confirmed: bool = False,
+        message: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ) -> None:
+        """
+        Durable, bounded FIFO persistence for unresolved executions.
+        Thread-safe, tenant-scoped, with strict secret redaction.
+        """
+        now = self._get_time()
+        sanitized_msg = sanitize_telemetry_payload(message) if message else None
+        sanitized_run_id = sanitize_telemetry_payload(run_id) if run_id else None
+        sanitized_cmd = str(command)[:100]
+
+        with self._lock, self._get_conn() as conn:
+            cutoff = now - 3600.0
+            conn.execute("DELETE FROM unresolved_executions WHERE created_at < ?;", (cutoff,))
+
+            existing = conn.execute(
+                "SELECT 1 FROM unresolved_executions WHERE execution_id = ?;",
+                (execution_id,),
+            ).fetchone()
+
+            if not existing:
+                count_row = conn.execute("SELECT COUNT(*) AS cnt FROM unresolved_executions;").fetchone()
+                current_count = count_row["cnt"] if count_row else 0
+                if current_count >= 1000:
+                    evict_count = current_count - 1000 + 1
+                    conn.execute(
+                        """
+                        DELETE FROM unresolved_executions
+                        WHERE execution_id IN (
+                            SELECT execution_id FROM unresolved_executions
+                            ORDER BY created_at ASC
+                            LIMIT ?
+                        );
+                        """,
+                        (evict_count,),
+                    )
+
+                conn.execute(
+                    """
+                    INSERT INTO unresolved_executions (
+                        execution_id, organization_id, run_id, command, status,
+                        confirmed, error_message, created_at, updated_at, is_active
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1);
+                    """,
+                    (
+                        execution_id,
+                        organization_id,
+                        sanitized_run_id,
+                        sanitized_cmd,
+                        status,
+                        1 if confirmed else 0,
+                        sanitized_msg,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE unresolved_executions SET
+                        organization_id = ?,
+                        run_id = coalesce(?, run_id),
+                        command = ?,
+                        status = ?,
+                        confirmed = ?,
+                        error_message = ?,
+                        updated_at = ?
+                    WHERE execution_id = ?;
+                    """,
+                    (
+                        organization_id,
+                        sanitized_run_id,
+                        sanitized_cmd,
+                        status,
+                        1 if confirmed else 0,
+                        sanitized_msg,
+                        now,
+                        execution_id,
+                    ),
+                )
+            conn.commit()
+
+    def list_unresolved_executions(self, organization_id: str) -> List[Dict[str, Any]]:
+        """Returns tenant-scoped active unresolved executions after TTL pruning."""
+        self.prune_unresolved_executions(max_age_seconds=3600.0)
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                SELECT * FROM unresolved_executions
+                WHERE organization_id = ?
+                ORDER BY created_at DESC;
+                """,
+                (organization_id,),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_unresolved_execution(self, execution_id: str, organization_id: str) -> Optional[Dict[str, Any]]:
+        """Returns a single unresolved execution if owned by organization_id."""
+        self.prune_unresolved_executions(max_age_seconds=3600.0)
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                SELECT * FROM unresolved_executions
+                WHERE execution_id = ? AND organization_id = ?;
+                """,
+                (execution_id, organization_id),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_unresolved_execution_raw(self, execution_id: str) -> Optional[Dict[str, Any]]:
+        """Internal diagnostic method to inspect raw row for testing."""
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(
+                "SELECT * FROM unresolved_executions WHERE execution_id = ?;",
+                (execution_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def resolve_unresolved_execution(
+        self,
+        execution_id: str,
+        organization_id: str,
+        status: str = "RESOLVED",
+        confirmed: bool = True,
+    ) -> bool:
+        """Transitions an unresolved record to resolved state."""
+        now = self._get_time()
+        with self._lock, self._get_conn() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE unresolved_executions SET
+                    status = ?,
+                    confirmed = ?,
+                    resolved_at = ?,
+                    updated_at = ?,
+                    is_active = 0
+                WHERE execution_id = ? AND organization_id = ?;
+                """,
+                (status, 1 if confirmed else 0, now, now, execution_id, organization_id),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
 
     # =========================================================================
     # Run Records CRUD
@@ -452,43 +712,72 @@ class TelemetryStore:
         run_id: str,
         organization_id: Optional[str],
         phase: Optional[str] = None,
+        clear_stuck: bool = True,
     ) -> None:
         """
         Records a heartbeat at a meaningful lifecycle boundary (node
         started/completed, revision, approval, git op, sandbox run) so the
         watchdog can distinguish a genuinely stuck run from a slow-but-active
         one. Intentionally not called on every tiny internal operation.
+        Automatically clears stuck_at so an active run is not permanently
+        marked as stale.
         """
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock, self._get_conn() as conn:
+            stuck_clause = ", stuck_at = NULL" if clear_stuck else ""
             if organization_id:
                 conn.execute(
-                    "UPDATE runs SET last_activity_at = ?, current_phase = coalesce(?, current_phase) "
+                    f"UPDATE runs SET last_activity_at = ?, current_phase = coalesce(?, current_phase){stuck_clause} "
                     "WHERE run_id = ? AND organization_id = ?;",
                     (now_iso, phase, run_id, organization_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE runs SET last_activity_at = ?, current_phase = coalesce(?, current_phase) "
+                    f"UPDATE runs SET last_activity_at = ?, current_phase = coalesce(?, current_phase){stuck_clause} "
                     "WHERE run_id = ?;",
                     (now_iso, phase, run_id),
                 )
             conn.commit()
 
-    def mark_stuck(self, run_id: str, organization_id: Optional[str]) -> bool:
+    def mark_stuck(
+        self,
+        run_id: str,
+        organization_id: Optional[str],
+        expected_last_activity: Any = _UNSET,
+        expected_status: Optional[str] = None,
+    ) -> bool:
         """
         Atomically flags a run as stuck. Returns True only for the caller
         that actually wins the race - if two watchdog instances (or two
         passes) both observe the same stale run, only one UPDATE can match
         `stuck_at IS NULL`, so only one proceeds to emit telemetry / request
         cancellation.
+
+        If expected_last_activity or expected_status are supplied, the
+        UPDATE atomically revalidates that no intervening heartbeat or
+        status transition has occurred between observation and claim.
         """
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock, self._get_conn() as conn:
-            cursor = conn.execute(
-                "UPDATE runs SET stuck_at = ? WHERE run_id = ? AND organization_id = ? AND stuck_at IS NULL;",
-                (now_iso, run_id, organization_id),
+            query = (
+                "UPDATE runs SET stuck_at = ? "
+                "WHERE run_id = ? AND organization_id = ? AND stuck_at IS NULL"
             )
+            params: list = [now_iso, run_id, organization_id]
+
+            if expected_status is not None:
+                query += " AND status = ?"
+                params.append(expected_status)
+
+            if expected_last_activity is not _UNSET:
+                if expected_last_activity is None:
+                    query += " AND last_activity_at IS NULL"
+                else:
+                    query += " AND last_activity_at = ?"
+                    params.append(expected_last_activity)
+
+            query += ";"
+            cursor = conn.execute(query, tuple(params))
             conn.commit()
             return cursor.rowcount > 0
 
@@ -662,8 +951,8 @@ class TelemetryStore:
                 """
                 SELECT
                     count(*) as total_retrievals,
-                    sum(case when rag_status = 'SUFFICIENT' then 1 else 0 end) as sufficient_count,
-                    sum(case when rag_status = 'INSUFFICIENT' then 1 else 0 end) as insufficient_count
+                    sum(case when rag_status IN ('RAG_RETRIEVAL_SUCCESS', 'SUFFICIENT') then 1 else 0 end) as sufficient_count,
+                    sum(case when rag_status IN ('RAG_INSUFFICIENT_CONTEXT', 'INSUFFICIENT') then 1 else 0 end) as insufficient_count
                 FROM runs
                 WHERE organization_id = ? AND rag_status IS NOT NULL;
                 """,

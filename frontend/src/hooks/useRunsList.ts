@@ -6,18 +6,40 @@ export function useRunsList(initialParams?: {
   status?: string;
   projectId?: string;
   limit?: number;
+  offset?: number;
 }) {
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [total, setTotal] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState<string | undefined>(
+  const [statusFilter, setStatusFilterState] = useState<string | undefined>(
     initialParams?.status
   );
-  const [projectFilter, setProjectFilter] = useState<string | undefined>(
+  const [projectFilter, setProjectFilterState] = useState<string | undefined>(
     initialParams?.projectId
   );
+  const [limit, setLimitState] = useState<number>(initialParams?.limit || 50);
+  const [offset, setOffsetState] = useState<number>(initialParams?.offset || 0);
+
+  const setStatusFilter = useCallback((status: string | undefined) => {
+    setStatusFilterState(status);
+    setOffsetState(0);
+  }, []);
+
+  const setProjectFilter = useCallback((projectId: string | undefined) => {
+    setProjectFilterState(projectId);
+    setOffsetState(0);
+  }, []);
+
+  const setLimit = useCallback((newLimit: number) => {
+    setLimitState(newLimit);
+    setOffsetState(0);
+  }, []);
+
+  const setOffset = useCallback((newOffset: number) => {
+    setOffsetState(newOffset);
+  }, []);
 
   const fetchRuns = useCallback(async () => {
     setLoading(true);
@@ -26,7 +48,8 @@ export function useRunsList(initialParams?: {
       const data = await runsApi.listRuns({
         status: statusFilter || undefined,
         projectId: projectFilter || undefined,
-        limit: initialParams?.limit || 50,
+        limit,
+        offset,
       });
       setRuns(data.runs || []);
       setTotal(data.total || 0);
@@ -35,7 +58,7 @@ export function useRunsList(initialParams?: {
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, projectFilter, initialParams?.limit]);
+  }, [statusFilter, projectFilter, limit, offset]);
 
   useEffect(() => {
     fetchRuns();
@@ -50,6 +73,10 @@ export function useRunsList(initialParams?: {
     setStatusFilter,
     projectFilter,
     setProjectFilter,
+    limit,
+    setLimit,
+    offset,
+    setOffset,
     refetch: fetchRuns,
   };
 }

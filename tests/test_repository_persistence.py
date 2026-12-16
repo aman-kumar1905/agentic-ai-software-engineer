@@ -562,3 +562,56 @@ class TestMultiTenantRepositoryIdentityIsolation:
         assert hit is not None
         assert hit.organization_id == "org-a"
         assert tm.find_registration_any_organization("never/registered") is None
+
+
+from pathlib import Path
+
+class TestRepositoryStoreDirectoryCreation:
+    def test_custom_repository_db_path_creates_missing_parent_directory(self, tmp_path, monkeypatch):
+        """Regression test: REPOSITORIES_DB_PATH pointing to a non-existent parent directory
+        must automatically create the parent directory and initialize SQLite successfully."""
+        nested_dir = tmp_path / "deeply" / "nested" / "custom_dir"
+        assert not nested_dir.exists()
+        custom_db = str(nested_dir / "repos.db")
+
+        monkeypatch.setenv("REPOSITORIES_DB_PATH", custom_db)
+        store = RepositoryStore()
+        assert nested_dir.exists()
+        assert Path(store.db_path).exists()
+
+        from backend.schemas.tenant import Repository
+        repo = Repository(
+            id="test/repo",
+            organization_id="org-test",
+            name="repo",
+            full_name="test/repo",
+            default_branch="main",
+            allowed_branches=["main"],
+            is_private=False,
+            is_authorized=True,
+        )
+        store.upsert(repo)
+        loaded = store.get("test/repo", "org-test")
+        assert loaded is not None
+        assert loaded.full_name == "test/repo"
+
+    def test_explicit_db_path_creates_missing_parent_directory(self, tmp_path):
+        """Passing explicit db_path in a non-existent directory creates parent dir."""
+        missing_dir = tmp_path / "explicit" / "missing_dir"
+        assert not missing_dir.exists()
+        custom_db = str(missing_dir / "repos.db")
+
+        store = RepositoryStore(db_path=custom_db)
+        assert missing_dir.exists()
+        assert Path(store.db_path).exists()
+
+    def test_empty_or_whitespace_env_path_falls_back_to_workspace(self, monkeypatch):
+        """Empty or whitespace REPOSITORIES_DB_PATH safely uses default workspace path."""
+        monkeypatch.setattr(RepositoryStore, "_init_db", lambda self: None)
+        monkeypatch.setenv("REPOSITORIES_DB_PATH", "")
+        store = RepositoryStore()
+        assert store.db_path.endswith("workspace/repositories.db") or store.db_path.endswith("workspace\\repositories.db")
+
+        monkeypatch.setenv("REPOSITORIES_DB_PATH", "   ")
+        store2 = RepositoryStore()
+        assert store2.db_path.endswith("workspace/repositories.db") or store2.db_path.endswith("workspace\\repositories.db")

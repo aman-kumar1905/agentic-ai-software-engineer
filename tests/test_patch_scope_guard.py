@@ -635,11 +635,10 @@ class TestRealE2EWriteThenCheckOrderingBug:
             tmp_path, monkeypatch, "e2e-bug-repro", ADDITIVE_REQUEST, original, _DESTRUCTIVE_README_PATCH
         )
 
-        # developer_node really did write the destructive content to disk,
-        # exactly like production - this is the condition that broke the
-        # old (disk-read-only) implementation.
+        # developer_node produces candidate patches in memory without mutating
+        # the persistent workspace before git_prepare_node.
         readme_path = tmp_path / "workspace" / "default-org" / "e2e-bug-repro" / "README.md"
-        assert readme_path.read_text(encoding="utf-8") == _DESTRUCTIVE_README_PATCH.updated_code_snippet
+        assert readme_path.read_text(encoding="utf-8") == original
 
         pre_patch_snapshots = output["pre_patch_snapshots"]
         assert pre_patch_snapshots["README.md"] == original  # true original, not the mutated disk content
@@ -655,13 +654,16 @@ class TestRealE2EWriteThenCheckOrderingBug:
 
     def test_without_snapshot_reproduces_the_original_bug(self, tmp_path, monkeypatch):
         """Proves the fix is actually load-bearing: omitting the snapshot
-        (the old call signature/behavior) reproduces the exact false PASS
-        from run_558b917f75d1."""
+        when disk has already been mutated (the old pre-remediation condition)
+        reproduces the exact false PASS from run_558b917f75d1."""
         original = _readme_134_lines()
         output = _run_real_developer_node(
             tmp_path, monkeypatch, "e2e-bug-repro-no-snapshot", ADDITIVE_REQUEST, original, _DESTRUCTIVE_README_PATCH
         )
         readme_path = tmp_path / "workspace" / "default-org" / "e2e-bug-repro-no-snapshot" / "README.md"
+        # Simulate legacy mutated-disk condition from run_558b917f75d1 where
+        # disk was prematurely overwritten with the patched content:
+        readme_path.write_text(_DESTRUCTIVE_README_PATCH.updated_code_snippet, encoding="utf-8")
 
         check_without_snapshot = QualityPipeline.check_patch_scope(
             str(readme_path.parent), output["generated_patches"], user_request=ADDITIVE_REQUEST
@@ -1078,7 +1080,11 @@ class TestRealE2EMultiCycleFabricationBug:
         )
         cycle1_output = revision_node(base_state)
 
-        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == attempt1_content
+        # revision_node generates candidate patches in memory without mutating
+        # the persistent workspace before git_prepare_node.
+        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == "# agentic-ai-test-repo"
+        assert len(cycle1_output["generated_patches"]) == 1
+        assert cycle1_output["generated_patches"][0].updated_code_snippet == attempt1_content
         assert cycle1_output["true_original_snapshots"]["README.md"] == "# agentic-ai-test-repo"
 
         attempt2_patch = FilePatch(

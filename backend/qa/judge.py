@@ -48,6 +48,26 @@ class StructuredQAJudge:
             c for c in checks if c.status == QualityCheckStatus.FAIL.value
         ]
 
+        # Rule A0: Sandbox capability preflight failure (infrastructure blocker)
+        sandbox_check = check_map.get("sandbox_preflight")
+        if sandbox_check and sandbox_check.status == QualityCheckStatus.FAIL.value:
+            issues.append(
+                QAIssue(
+                    file_path="sandbox",
+                    issue=sandbox_check.reason or sandbox_check.stderr_summary or "Sandbox execution environment is unavailable.",
+                    severity="CRITICAL",
+                )
+            )
+            return QAResult(
+                status="FAIL",
+                confidence=0.0,
+                regression_risk="CRITICAL",
+                checks=checks,
+                failure_category=FailureCategory.SANDBOX_UNAVAILABLE.value,
+                issues=issues,
+                summary=f"Quality Gate FAILED: Sandbox execution environment is unavailable.\n{sandbox_check.stderr_summary}",
+            )
+
         # Rule A: Security check failure is critical and blocking
         if security_check and security_check.status == QualityCheckStatus.FAIL.value:
             issues.append(
@@ -195,6 +215,26 @@ class StructuredQAJudge:
                 summary=f"Quality Gate FAILED: Type checker reported type errors.\n{type_check.stderr_summary}",
             )
 
+        # Fallback Rule: Any unhandled failed check must fail closed
+        if failed_checks:
+            first_fail = failed_checks[0]
+            issues.append(
+                QAIssue(
+                    file_path=first_fail.name,
+                    issue=first_fail.stderr_summary or first_fail.reason or f"Quality check '{first_fail.name}' failed.",
+                    severity="HIGH",
+                )
+            )
+            return QAResult(
+                status="FAIL",
+                confidence=0.2,
+                regression_risk="HIGH",
+                checks=checks,
+                failure_category=getattr(first_fail, "category", None) or FailureCategory.TEST_FAILURE.value,
+                issues=issues,
+                summary=f"Quality Gate FAILED: Quality check '{first_fail.name}' reported failure.\n{first_fail.stderr_summary or first_fail.reason}",
+            )
+
         # ---------------------------------------------------------------------
         # 2. All Objective Checks Passed (or Skipped)
         # ---------------------------------------------------------------------
@@ -221,7 +261,19 @@ class StructuredQAJudge:
         # ---------------------------------------------------------------------
         # 3. Integrate LLM Review (Supplementary Reasoning)
         # ---------------------------------------------------------------------
-        objective_pass_summary = "All required quality and sandbox test checks passed."
+        passed_names = [c.name for c in checks if c.status == QualityCheckStatus.PASS.value]
+        skipped_objs = [c for c in checks if c.status == QualityCheckStatus.SKIPPED.value]
+
+        if skipped_objs:
+            skipped_details = ", ".join(f"{c.name} ({c.reason or 'skipped'})" for c in skipped_objs)
+            objective_pass_summary = (
+                f"Quality Gate PASSED with skipped checks. "
+                f"Passed: [{', '.join(passed_names)}]; "
+                f"Skipped: [{skipped_details}]."
+            )
+        else:
+            objective_pass_summary = "All required quality and sandbox test checks passed."
+
         summary = objective_pass_summary
         failure_category = None
         if llm_qa_result:

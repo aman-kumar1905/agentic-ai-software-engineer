@@ -32,6 +32,76 @@ export interface CreateRunRequest {
   metadata?: Record<string, any> | null;
 }
 
+export interface NodeTelemetryRecord {
+  node: string;
+  provider?: string | null;
+  model?: string | null;
+  duration_ms?: number | null;
+  fallback_triggered?: boolean;
+  fallback_chain?: string[];
+  attempt_count?: number;
+}
+
+export interface RagChunkRecord {
+  file_path: string;
+  symbol_name?: string | null;
+  rrf_score?: number | null;
+  snippet?: string | null;
+}
+
+export interface RagEvaluationRecord {
+  status?: string | null;
+  confidence?: number | null;
+  reason?: string | null;
+}
+
+export interface RagContextData {
+  chunks: RagChunkRecord[];
+  rag_evaluation?: RagEvaluationRecord | null;
+  query_rewrites?: string[];
+}
+
+export interface DemoReplayPayload {
+  preset_id: string;
+  task_id: string;
+  prompt: string;
+  run_status: RunStatusResponse;
+  events: TelemetryEvent[];
+  revisions: number;
+  security_gate_triggered: boolean;
+  latency_ms: number;
+}
+
+export interface DemoPreset {
+  preset_id: string;
+  title: string;
+  subtitle: string;
+  category: string;
+  default_prompt: string;
+  target_files: string[];
+  highlights: string[];
+  replay?: DemoReplayPayload | null;
+}
+
+export interface DemoPresetsResponse {
+  demo_sandbox_mode: boolean;
+  sandbox_mode: string;
+  rate_limit_per_hour: number;
+  remaining_quota: number;
+  presets: DemoPreset[];
+}
+
+export interface StartDemoRunResponse {
+  run_id: string;
+  preset_id: string;
+  status: string;
+  sandbox_mode: string;
+  remaining_quota: number;
+  rate_limit: number;
+  reset_seconds: number;
+  message: string;
+}
+
 export interface RunStatusResponse {
   run_id: string;
   status:
@@ -58,6 +128,9 @@ export interface RunStatusResponse {
   pr_number?: number | null;
   pr_url?: string | null;
   pr_status?: string | null;
+  node_telemetry?: NodeTelemetryRecord[];
+  rag_context?: RagContextData | null;
+  sandbox_mode?: string | null;
 }
 
 export interface CancelRunRequest {

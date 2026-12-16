@@ -1,0 +1,6 @@
+# Worker-only dependencies. Intentionally minimal - this service is meant
+# to eventually run standalone on a dedicated host, separate from the
+# main backend/requirements.txt dependency set.
+fastapi
+uvicorn[standard]
+pydantic

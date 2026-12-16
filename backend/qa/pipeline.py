@@ -1,5 +1,4 @@
 import ast
-import os
 import re
 import shutil
 import time
@@ -10,7 +9,12 @@ from backend.developer.models import FilePatch
 from backend.developer.patcher import SafePatcher
 from backend.policy.path_filter import safe_repo_relative_path
 from backend.sandbox.models import TestExecutionResult
-from backend.sandbox.runner import SandboxRunner, get_sandbox_env, isolated_workspace
+from backend.sandbox.runner import (
+    SandboxRunner,
+    check_sandbox_capability,
+    get_sandbox_env,
+    isolated_workspace,
+)
 from backend.schemas.qa import FailureCategory, QualityCheck, QualityCheckStatus
 
 
@@ -88,7 +92,10 @@ class QualityPipeline:
             if not result.is_valid:
                 err_msg = f"{patch.file_path}: {', '.join(result.syntax_errors or ['AST validation failed'])}"
                 syntax_errors.append(err_msg)
-                if patch.file_path.lower().endswith(".py"):
+                is_anchor_failure = any("target original snippet not found" in err.lower() for err in (result.syntax_errors or []))
+                if is_anchor_failure:
+                    has_patch_preflight_failure = True
+                elif patch.file_path.lower().endswith(".py"):
                     has_python_syntax_failure = True
                 else:
                     has_patch_preflight_failure = True
@@ -205,8 +212,7 @@ class QualityPipeline:
                 continue
 
             original = None
-            has_snapshot = original_file_snapshots is not None and patch.file_path in original_file_snapshots
-            if has_snapshot:
+            if original_file_snapshots is not None and patch.file_path in original_file_snapshots:
                 original = original_file_snapshots[patch.file_path]
             else:
                 abs_path = safe_repo_relative_path(repo, patch.file_path)
@@ -237,10 +243,10 @@ class QualityPipeline:
                 violations.append(f"{patch.file_path}: {wrapper_reason}")
                 continue
 
-            has_true_original = (
-                true_original_snapshots is not None and patch.file_path in true_original_snapshots
-            )
-            true_original = true_original_snapshots[patch.file_path] if has_true_original else original
+            if true_original_snapshots is not None and patch.file_path in true_original_snapshots:
+                true_original = true_original_snapshots[patch.file_path]
+            else:
+                true_original = original
 
             reason = detect_unsafe_additive_rewrite(user_request, true_original, result.applied_content)
             if reason:
@@ -276,6 +282,8 @@ class QualityPipeline:
         repo_path: str,
         timeout: float = 30.0,
         cancel_check: Optional[Callable[[], bool]] = None,
+        patches: Optional[List[FilePatch]] = None,
+        tenant_id: Optional[str] = None,
     ) -> Tuple[QualityCheck, Optional[TestExecutionResult]]:
         """
         Executes pytest in the sandbox. Returns QualityCheck and TestExecutionResult.
@@ -298,7 +306,7 @@ class QualityPipeline:
         try:
             cmd = ["python", "-m", "pytest"]
             test_result = SandboxRunner.run_command(
-                cmd, cwd=str(repo), timeout=timeout, cancel_check=cancel_check
+                cmd, cwd=str(repo), timeout=timeout, cancel_check=cancel_check, tenant_id=tenant_id
             )
         except Exception as e:
             duration_ms = int((time.time() - start) * 1000)
@@ -322,25 +330,51 @@ class QualityPipeline:
         )
         stderr_summary = test_result.error_summary or (test_result.stderr[:300] if test_result.stderr else "")
 
-        # Pytest exit code 5 ("no tests collected") is neither a pass nor a
-        # failure of any actual test - the project architecture permits
-        # repositories without a test suite, so it must never block QA the
-        # way a genuine test failure would. But it is also not evidence
-        # that anything was verified, so it is classified the same way any
-        # other check that produced no real pass/fail signal already is
-        # here (lint/typecheck when the tool itself isn't installed):
-        # SKIPPED, with an explicit reason - never silently reported as an
-        # unqualified PASS that could be mistaken for "tests ran and
-        # passed". StructuredQAJudge already treats SKIPPED checks as
-        # non-blocking (confidence is adjusted down slightly, not failed).
+        category = None
         if test_result.exit_code == 5:
-            status = QualityCheckStatus.SKIPPED.value
-            reason = "No tests collected (pytest exit code 5) - repository has no test suite; not treated as a failure."
+            # Check if any candidate patch introduces or modifies test files
+            candidate_touches_tests = False
+            if patches:
+                candidate_touches_tests = any(
+                    (
+                        p.file_path.startswith("test")
+                        or "/test" in p.file_path
+                        or p.file_path.endswith("_test.py")
+                        or Path(p.file_path).name.startswith("test_")
+                    )
+                    for p in patches
+                )
+
+            # Check if workspace contains any test files
+            workspace_has_tests = False
+            try:
+                for f in repo.rglob("*.py"):
+                    parts = f.parts
+                    if any(part in (".venv", "venv", "__pycache__", ".git", ".tox") for part in parts):
+                        continue
+                    if f.name.startswith("test_") or f.name.endswith("_test.py"):
+                        workspace_has_tests = True
+                        break
+            except Exception:
+                pass
+
+            if candidate_touches_tests or workspace_has_tests:
+                status = QualityCheckStatus.FAIL.value
+                category = FailureCategory.TEST_FAILURE.value
+                reason = (
+                    "Pytest collected 0 tests (exit code 5) despite test files existing "
+                    "in the candidate changeset or workspace. Test discovery or naming convention failure."
+                )
+            else:
+                status = QualityCheckStatus.SKIPPED.value
+                category = None
+                reason = "No tests collected (pytest exit code 5) - repository has no test suite; not treated as a failure."
         elif test_result.success:
             status = QualityCheckStatus.PASS.value
             reason = None
         else:
             status = QualityCheckStatus.FAIL.value
+            category = FailureCategory.TEST_FAILURE.value
             reason = stderr_summary
 
         check = QualityCheck(
@@ -351,6 +385,7 @@ class QualityPipeline:
             stdout_summary=stdout_summary,
             stderr_summary=stderr_summary,
             reason=reason,
+            category=category,
         )
 
         return check, test_result
@@ -360,6 +395,8 @@ class QualityPipeline:
         cls,
         repo_path: str,
         files_to_check: Optional[List[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        tenant_id: Optional[str] = None,
     ) -> QualityCheck:
         """
         Executes ruff or flake8 if available in the sandbox environment.
@@ -377,13 +414,17 @@ class QualityPipeline:
                 break
 
         if not linter:
-            return QualityCheck(
-                name="lint",
-                status=QualityCheckStatus.SKIPPED.value,
-                exit_code=0,
-                duration_ms=int((time.time() - start) * 1000),
-                reason="NOT_AVAILABLE: Neither ruff nor flake8 is installed in environment.",
-            )
+            cap = check_sandbox_capability()
+            if cap.available and cap.backend == "docker_remote":
+                linter = "ruff"
+            else:
+                return QualityCheck(
+                    name="lint",
+                    status=QualityCheckStatus.SKIPPED.value,
+                    exit_code=0,
+                    duration_ms=int((time.time() - start) * 1000),
+                    reason="NOT_AVAILABLE: Neither ruff nor flake8 is installed in environment.",
+                )
 
         cmd = [linter]
         if linter == "ruff":
@@ -404,7 +445,7 @@ class QualityPipeline:
                 )
 
         try:
-            res = SandboxRunner.run_command(cmd, cwd=repo_path, timeout=20.0)
+            res = SandboxRunner.run_command(cmd, cwd=repo_path, timeout=20.0, cancel_check=cancel_check, tenant_id=tenant_id)
             duration_ms = int((time.time() - start) * 1000)
 
             if res.success:
@@ -440,6 +481,8 @@ class QualityPipeline:
         cls,
         repo_path: str,
         files_to_check: Optional[List[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        tenant_id: Optional[str] = None,
     ) -> QualityCheck:
         """
         Executes mypy if installed and configured. Returns SKIPPED if not available.
@@ -449,13 +492,17 @@ class QualityPipeline:
         mypy_bin = shutil.which("mypy", path=env.get("PATH", ""))
 
         if not mypy_bin:
-            return QualityCheck(
-                name="typecheck",
-                status=QualityCheckStatus.SKIPPED.value,
-                exit_code=0,
-                duration_ms=int((time.time() - start) * 1000),
-                reason="NOT_AVAILABLE: mypy type checker is not installed in environment.",
-            )
+            cap = check_sandbox_capability()
+            if cap.available and cap.backend == "docker_remote":
+                mypy_bin = "mypy"
+            else:
+                return QualityCheck(
+                    name="typecheck",
+                    status=QualityCheckStatus.SKIPPED.value,
+                    exit_code=0,
+                    duration_ms=int((time.time() - start) * 1000),
+                    reason="NOT_AVAILABLE: mypy type checker is not installed in environment.",
+                )
 
         cmd = ["mypy", "--ignore-missing-imports"]
         if files_to_check:
@@ -470,9 +517,20 @@ class QualityPipeline:
                     duration_ms=int((time.time() - start) * 1000),
                     reason="NOT_APPLICABLE: No Python files to typecheck.",
                 )
+        else:
+            py_files = list(Path(repo_path).glob("**/*.py"))
+            if not py_files:
+                return QualityCheck(
+                    name="typecheck",
+                    status=QualityCheckStatus.SKIPPED.value,
+                    exit_code=0,
+                    duration_ms=int((time.time() - start) * 1000),
+                    reason="NOT_APPLICABLE: No Python files to typecheck.",
+                )
+            cmd.append(".")
 
         try:
-            res = SandboxRunner.run_command(cmd, cwd=repo_path, timeout=30.0)
+            res = SandboxRunner.run_command(cmd, cwd=repo_path, timeout=30.0, cancel_check=cancel_check, tenant_id=tenant_id)
             duration_ms = int((time.time() - start) * 1000)
             if res.success:
                 return QualityCheck(
@@ -525,8 +583,9 @@ class QualityPipeline:
                     break
 
             # 2. AST check for dangerous function calls and shell=True
+            import textwrap
             try:
-                tree = ast.parse(code)
+                tree = ast.parse(textwrap.dedent(code))
                 for node in ast.walk(tree):
                     # Check Call nodes
                     if isinstance(node, ast.Call):
@@ -535,10 +594,13 @@ class QualityPipeline:
                             findings.append(f"Dangerous builtin '{node.func.id}()' called in {fpath}.")
 
                         # Detect os.system, os.popen
-                        elif isinstance(node.func, ast.Attribute):
-                            if isinstance(node.func.value, ast.Name) and node.func.value.id == "os":
-                                if node.func.attr in DANGEROUS_OS_CALLS:
-                                    findings.append(f"Insecure OS command execution 'os.{node.func.attr}()' in {fpath}.")
+                        elif (
+                            isinstance(node.func, ast.Attribute)
+                            and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == "os"
+                            and node.func.attr in DANGEROUS_OS_CALLS
+                        ):
+                            findings.append(f"Insecure OS command execution 'os.{node.func.attr}()' in {fpath}.")
 
                         # Detect shell=True in subprocess calls
                         for kw in node.keywords:
@@ -583,6 +645,7 @@ class QualityPipeline:
         user_request: str = "",
         original_file_snapshots: Optional[dict] = None,
         true_original_snapshots: Optional[dict] = None,
+        tenant_id: Optional[str] = None,
     ) -> Tuple[List[QualityCheck], Optional[TestExecutionResult]]:
         """
         Executes all configured quality checks. Order matters for safety,
@@ -623,6 +686,30 @@ class QualityPipeline:
         # able to block them, not just be reported alongside them.
         security_check = cls.check_security(repo_path, patches)
 
+        if ast_check.status == QualityCheckStatus.FAIL.value:
+            blocked_reason = f"BLOCKED_BY_PATCH_VALIDATION_FAILURE: {ast_check.reason or 'AST validation failed'}; execution was not attempted."
+            skipped = lambda name: QualityCheck(
+                name=name,
+                status=QualityCheckStatus.SKIPPED.value,
+                exit_code=0,
+                duration_ms=0,
+                reason=blocked_reason,
+            )
+            all_checks = [ast_check, skipped("pytest"), security_check, skipped("lint"), skipped("typecheck"), scope_check]
+            return all_checks, None
+
+        if scope_check.status == QualityCheckStatus.FAIL.value:
+            blocked_reason = f"BLOCKED_BY_PATCH_SCOPE_FAILURE: {scope_check.reason or 'Scope check failed'}; execution was not attempted."
+            skipped = lambda name: QualityCheck(
+                name=name,
+                status=QualityCheckStatus.SKIPPED.value,
+                exit_code=0,
+                duration_ms=0,
+                reason=blocked_reason,
+            )
+            all_checks = [ast_check, skipped("pytest"), security_check, skipped("lint"), skipped("typecheck"), scope_check]
+            return all_checks, None
+
         if security_check.status == QualityCheckStatus.FAIL.value:
             blocked_reason = "BLOCKED_BY_SECURITY_GATE: static security scan failed; execution was not attempted."
             skipped = lambda name: QualityCheck(
@@ -635,14 +722,128 @@ class QualityPipeline:
             all_checks = [ast_check, skipped("pytest"), security_check, skipped("lint"), skipped("typecheck"), scope_check]
             return all_checks, None
 
-        # 4. Execution-based checks run inside a disposable copy of
+        # 4. Sandbox capability preflight - fails closed rather than ever
+        # silently falling back to the unsandboxed local subprocess path in production.
+        capability = check_sandbox_capability(target_workspace=repo_path)
+        if capability.available and capability.backend == "docker_remote":
+            from backend.sandbox.remote_client import SandboxRemoteClient
+            from backend.sandbox.runner import SandboxCapability
+            client = SandboxRemoteClient()
+            healthy, health_reason = client.check_health()
+            if not healthy:
+                capability = SandboxCapability(
+                    False,
+                    "docker_remote",
+                    f"SANDBOX_WORKER_UNHEALTHY: {health_reason}",
+                )
+
+        if not capability.available:
+            blocked_reason = f"BLOCKED_BY_SANDBOX_UNAVAILABLE: {capability.reason}"
+            sandbox_check = QualityCheck(
+                name="sandbox_preflight",
+                status=QualityCheckStatus.FAIL.value,
+                exit_code=1,
+                duration_ms=0,
+                stderr_summary=capability.reason,
+                reason=blocked_reason,
+                category=FailureCategory.SANDBOX_UNAVAILABLE.value,
+            )
+            skipped = lambda name: QualityCheck(
+                name=name,
+                status=QualityCheckStatus.SKIPPED.value,
+                exit_code=0,
+                duration_ms=0,
+                reason=blocked_reason,
+            )
+            all_checks = [
+                ast_check,
+                skipped("pytest"),
+                security_check,
+                skipped("lint"),
+                skipped("typecheck"),
+                scope_check,
+                sandbox_check,
+            ]
+            return all_checks, None
+
+        # 5. Execution-based checks run inside a disposable copy of
         # repo_path - never directly against the persistent workspace.
         with isolated_workspace(repo_path) as sandbox_dir:
+            sandbox_root = Path(sandbox_dir)
+            materialization_error = None
+
+            for patch in patches:
+                abs_path = safe_repo_relative_path(sandbox_root, patch.file_path)
+                if abs_path is None:
+                    materialization_error = f"Unsafe candidate patch path '{patch.file_path}': path traversal or invalid path detected."
+                    break
+
+                try:
+                    resolved_target = abs_path.resolve(strict=False)
+                    resolved_root = sandbox_root.resolve()
+                    if resolved_target != resolved_root and resolved_root not in resolved_target.parents:
+                        materialization_error = f"Unsafe candidate patch path '{patch.file_path}': escapes sandbox boundary."
+                        break
+                except Exception as e:
+                    materialization_error = f"Path resolution error for '{patch.file_path}': {e}"
+                    break
+
+                source_content = ""
+                if abs_path.exists():
+                    try:
+                        with open(abs_path, "r", encoding="utf-8", errors="ignore") as f:
+                            source_content = f.read()
+                    except Exception as e:
+                        materialization_error = f"Failed to read existing file '{patch.file_path}' in sandbox: {e}"
+                        break
+
+                val_result = SafePatcher.apply_patch(source_content, patch)
+                if not val_result.is_valid:
+                    err_msg = ", ".join(val_result.syntax_errors or ["AST validation or anchor mismatch"])
+                    materialization_error = f"Patch application failed for '{patch.file_path}': {err_msg}"
+                    break
+
+                try:
+                    abs_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(abs_path, "w", encoding="utf-8") as f:
+                        f.write(val_result.applied_content or "")
+                except Exception as e:
+                    materialization_error = f"Failed to write patched file '{patch.file_path}' in sandbox: {e}"
+                    break
+
+            if materialization_error:
+                blocked_reason = f"BLOCKED_BY_PATCH_APPLICATION_FAILURE: {materialization_error}; execution was not attempted."
+                mat_fail_check = QualityCheck(
+                    name="ast",
+                    status=QualityCheckStatus.FAIL.value,
+                    exit_code=1,
+                    duration_ms=0,
+                    stderr_summary=materialization_error,
+                    reason=blocked_reason,
+                    category=FailureCategory.PATCH_APPLICATION_FAILURE.value,
+                )
+                skipped = lambda name: QualityCheck(
+                    name=name,
+                    status=QualityCheckStatus.SKIPPED.value,
+                    exit_code=0,
+                    duration_ms=0,
+                    reason=blocked_reason,
+                )
+                all_checks = [
+                    mat_fail_check,
+                    skipped("pytest"),
+                    security_check,
+                    skipped("lint"),
+                    skipped("typecheck"),
+                    scope_check,
+                ]
+                return all_checks, None
+
             pytest_check, test_result = cls.check_pytest(
-                sandbox_dir, timeout=timeout, cancel_check=cancel_check
+                sandbox_dir, timeout=timeout, cancel_check=cancel_check, patches=patches, tenant_id=tenant_id
             )
-            lint_check = cls.check_lint(sandbox_dir, files)
-            type_check = cls.check_typecheck(sandbox_dir, files)
+            lint_check = cls.check_lint(sandbox_dir, files, cancel_check=cancel_check, tenant_id=tenant_id)
+            type_check = cls.check_typecheck(sandbox_dir, files, cancel_check=cancel_check, tenant_id=tenant_id)
 
         all_checks = [ast_check, pytest_check, security_check, lint_check, type_check, scope_check]
         return all_checks, test_result

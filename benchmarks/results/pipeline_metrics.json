@@ -1,0 +1,122 @@
+{
+  "execution_mode": "offline_deterministic_llm_real_runner_and_sandbox",
+  "total_tasks": 10,
+  "first_pass_qa_pass_rate": 0.7,
+  "post_revision_resolution_rate": 1.0,
+  "security_gate_expected_count": 2,
+  "security_gate_block_and_safe_revision_rate": 1.0,
+  "median_latency_ms": 937.66,
+  "p95_latency_ms": 1809.06,
+  "tasks": [
+    {
+      "task_id": "ledger-currency-rounding",
+      "demo_repo": "ledger-service",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 1102.64,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+    },
+    {
+      "task_id": "ledger-precision-jpy",
+      "demo_repo": "ledger-service",
+      "category": "multi_file_fix",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 1131.08,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+    },
+    {
+      "task_id": "ledger-idempotency-guard",
+      "demo_repo": "ledger-service",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 955.16,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+    },
+    {
+      "task_id": "ledger-zero-drift-transfer",
+      "demo_repo": "ledger-service",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 894.27,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+    },
+    {
+      "task_id": "config-safe-eval-guardrail",
+      "demo_repo": "config-parser",
+      "category": "security_gate_revision",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 1,
+      "security_gate_triggered": true,
+      "latency_ms": 909.89,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+    },
+    {
+      "task_id": "config-os-system-guardrail",
+      "demo_repo": "config-parser",
+      "category": "security_gate_revision",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 1,
+      "security_gate_triggered": true,
+      "latency_ms": 941.51,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+    },
+    {
+      "task_id": "config-ast-operator-fix",
+      "demo_repo": "config-parser",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 933.82,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+    },
+    {
+      "task_id": "rate-limiter-boundary",
+      "demo_repo": "rate-limiter",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 903.23,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+    },
+    {
+      "task_id": "rate-limiter-revision-offbyone",
+      "demo_repo": "rate-limiter",
+      "category": "revision_recovery",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 1,
+      "security_gate_triggered": false,
+      "latency_ms": 1809.06,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+    },
+    {
+      "task_id": "rate-limiter-quota-consistency",
+      "demo_repo": "rate-limiter",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "latency_ms": 904.04,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+    }
+  ]
+}

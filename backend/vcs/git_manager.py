@@ -357,8 +357,18 @@ class GitWorkspaceManager:
                 except Exception:
                     pass
 
-            if not patch.original_code_snippet and current_content:
-                patched_content = current_content
+            if not patch.original_code_snippet:
+                # Whole-file write convention (new file or complete rewrite).
+                validation = SafePatcher.apply_patch(original_content, patch)
+                if not validation.is_valid:
+                    raise ValueError(
+                        f"Patch validation failed for {patch.file_path}: "
+                        f"{validation.syntax_errors}"
+                    )
+                patched_content = validation.applied_content or ""
+                abs_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(abs_path, "w", encoding="utf-8") as f:
+                    f.write(patched_content)
             else:
                 if not original_content:
                     # No committed version to diff against (new file, or no
@@ -366,7 +376,7 @@ class GitWorkspaceManager:
                     # baseline, same as the previous behavior.
                     original_content = current_content
 
-                if current_content and current_content != original_content:
+                if current_content and current_content != original_content and current_content == patch.updated_code_snippet:
                     # Already applied directly to disk - trust it.
                     patched_content = current_content
                 else:
@@ -516,8 +526,10 @@ class GitWorkspaceManager:
             )
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as e:
-            if hasattr(e, "stderr") and e.stderr:
-                print(f"[!] Commit error: {e.stderr.strip()}")
+            stderr = getattr(e, "stderr", None)
+            if stderr:
+                err_text = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else str(stderr)
+                print(f"[!] Commit error: {err_text.strip()}")
             return False
 
     @staticmethod
@@ -550,7 +562,8 @@ class GitWorkspaceManager:
             _run_git(args, repo_path)
             return True
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as e:
-            if hasattr(e, "stderr") and e.stderr:
+            stderr = getattr(e, "stderr", None)
+            if stderr:
                 # SECURITY: with auth supplied via a header that's never
                 # embedded in the remote URL, git's own stderr for an
                 # auth/network failure has no credential left to echo - the
@@ -558,7 +571,8 @@ class GitWorkspaceManager:
                 # one. As defense in depth (e.g. a future remote that
                 # reintroduces a URL-embedded credential), any known
                 # auth_header value is also redacted before printing.
-                msg = e.stderr.strip()
+                msg = stderr.decode("utf-8", errors="replace") if isinstance(stderr, bytes) else str(stderr)
+                msg = msg.strip()
                 if auth_header:
                     msg = msg.replace(auth_header, "[REDACTED]")
                 print(f"[!] Push error: {msg}")

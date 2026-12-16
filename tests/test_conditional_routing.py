@@ -468,8 +468,9 @@ class TestNodeFallbacks:
         assert len(out["generated_patches"]) == 1
         assert out["generated_patches"][0].original_code_snippet == original_content
 
-        # The patch was actually applied to the real workspace file.
-        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == updated_content
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == original_content
+        assert out["generated_patches"][0].updated_code_snippet == updated_content
 
     def test_developer_node_prompt_instructs_empty_snippet_for_whole_file(self, tmp_path, monkeypatch):
         """
@@ -604,7 +605,9 @@ class TestNodeFallbacks:
 
         assert len(out["generated_patches"]) == 1
         assert out["generated_patches"][0].original_code_snippet == ""
-        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == updated_content
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == original_content
+        assert out["generated_patches"][0].updated_code_snippet == updated_content
 
     # ------------------------------------------------------------------
     # FIX 2 regression tests: developer_node's no-repo-context fallback
@@ -663,9 +666,10 @@ class TestNodeFallbacks:
         out = developer_node(state)
 
         assert len(out["generated_patches"]) == 1
-        written = workspace_dir / "docs" / "sub" / "NOTES.md"
-        assert written.exists()
-        assert written.read_text(encoding="utf-8") == "# Notes\n"
+        assert out["generated_patches"][0].file_path == "docs/sub/NOTES.md"
+        assert out["generated_patches"][0].updated_code_snippet == "# Notes\n"
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert not (workspace_dir / "docs" / "sub" / "NOTES.md").exists()
 
     def test_developer_node_fallback_valid_nested_path_writes_file(self, tmp_path, monkeypatch):
         from backend.graph.nodes import developer_node
@@ -703,7 +707,8 @@ class TestNodeFallbacks:
         patch = out["generated_patches"][0]
         assert patch.file_path == "src/pkg/module.py"
         assert patch.updated_code_snippet == "x = 1\n"
-        assert (workspace_dir / "src" / "pkg" / "module.py").read_text(encoding="utf-8") == "x = 1\n"
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert not (workspace_dir / "src" / "pkg" / "module.py").exists()
 
     @pytest.mark.parametrize(
         "unsafe_path",
@@ -791,7 +796,9 @@ class TestNodeFallbacks:
 
         assert len(out["generated_patches"]) == 1
         assert out["generated_patches"][0].file_path == "README.md"
-        assert (workspace_dir / "README.md").exists()
+        assert out["generated_patches"][0].updated_code_snippet == "# Project\n\n## E2E Test\n\nDescription.\n"
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert not (workspace_dir / "README.md").exists()
 
     def test_revision_node_handles_missing_plan_safely(self, monkeypatch):
         from backend.graph.nodes import revision_node

@@ -43,6 +43,13 @@ from backend.schemas.tenant import Permission, TenantContext
 from backend.observability.store import telemetry_store
 from backend.observability.collector import telemetry_collector
 from backend.observability.evaluation import EvaluationEngine
+from backend.api.demo import create_demo_router
+from backend.sandbox.runner import (
+    get_active_sandbox_mode,
+    is_authorized_demo_workspace,
+    is_demo_sandbox_enabled,
+)
+from backend.vcs.workspace_paths import resolve_workspace_path
 from backend.security.audit import AuditAction, audit_logger
 from backend.security.auth import (
     AuthenticationExpiredError,
@@ -151,9 +158,39 @@ async def lifespan(app: FastAPI):
     lifecycle.check_readiness(runner=runner, store=telemetry_store)
     lifecycle.set_state(AppLifecycleState.READY)
 
+    # 1.1 Start stuck-run watchdog background loop if enabled
+    import os
+    from backend.core.config import WATCHDOG_ENABLED, WATCHDOG_POLL_INTERVAL_SECONDS
+    from backend.observability.watchdog import stuck_run_watchdog
+
+    watchdog_task: Optional[asyncio.Task] = None
+    watchdog_stop: Optional[asyncio.Event] = None
+    eff_watchdog_enabled = os.getenv("WATCHDOG_ENABLED", str(WATCHDOG_ENABLED)).strip().lower() in ("true", "1")
+    if eff_watchdog_enabled:
+        watchdog_stop = asyncio.Event()
+        watchdog_task = asyncio.create_task(
+            stuck_run_watchdog.run_loop(
+                stop_event=watchdog_stop,
+                interval_seconds=WATCHDOG_POLL_INTERVAL_SECONDS,
+            ),
+            name="stuck-run-watchdog",
+        )
+        app.state.watchdog_stop_event = watchdog_stop
+        app.state.watchdog_task = watchdog_task
+
     try:
         yield
     finally:
+        # Stop watchdog background loop cleanly before draining and closing databases
+        if watchdog_stop:
+            watchdog_stop.set()
+        if watchdog_task and not watchdog_task.done():
+            watchdog_task.cancel()
+            try:
+                await asyncio.wait_for(watchdog_task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+
         # 2. Graceful Shutdown & Drain
         lifecycle.set_state(AppLifecycleState.DRAINING)
         active_count = runner.get_active_run_count() if runner else 0
@@ -233,7 +270,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Request-ID"],
+        expose_headers=["X-Request-ID", "X-RateLimit-Remaining", "Retry-After"],
     )
     app.add_middleware(CorrelationIdMiddleware)
 
@@ -270,6 +307,12 @@ def create_app(
             res.pr_url = None
         if hasattr(res, "pr_status") and not isinstance(res.pr_status, (str, type(None))):
             res.pr_status = None
+        if hasattr(res, "node_telemetry") and not isinstance(res.node_telemetry, list):
+            res.node_telemetry = []
+        if hasattr(res, "rag_context") and not isinstance(res.rag_context, (dict, type(None))):
+            res.rag_context = None
+        if hasattr(res, "sandbox_mode") and not isinstance(res.sandbox_mode, (str, type(None))):
+            res.sandbox_mode = None
         return res
 
     # -------------------------------------------------------------------------
@@ -285,13 +328,16 @@ def create_app(
 
     @app.get("/health/ready", tags=["Health"])
     def readiness_check(
+        request: Request,
         response: Response,
         runner_inst: AgentRunner = Depends(get_agent_runner),
         lifecycle_inst: LifecycleManager = Depends(get_lifecycle_manager),
     ):
+        watchdog_task = getattr(request.app.state, "watchdog_task", None)
         report = lifecycle_inst.check_readiness(
             runner=runner_inst,
             store=telemetry_store,
+            watchdog_task=watchdog_task,
         )
         if not report["is_ready"]:
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -340,6 +386,11 @@ def create_app(
             )
 
         repo_full_name = request.repo_full_name.strip()
+        if is_demo_sandbox_enabled() and get_active_sandbox_mode() == "demo_local":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="DEMO_SANDBOX_RESTRICTED: arbitrary external repositories cannot be registered in demo mode.",
+            )
         if not repo_full_name:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -425,6 +476,22 @@ def create_app(
 
         # Tenant isolation check
         effective_org = request.organization_id or tenant_ctx.organization_id
+        if is_demo_sandbox_enabled() and get_active_sandbox_mode() == "demo_local":
+            if request.repository_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="DEMO_SANDBOX_RESTRICTED: external repository runs are disabled in DEMO_SANDBOX_MODE.",
+                )
+            if request.project_id:
+                resolved_ws = resolve_workspace_path(effective_org, request.project_id)
+                if not resolved_ws or not is_authorized_demo_workspace(resolved_ws):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=(
+                            "DEMO_SANDBOX_FORBIDDEN_WORKSPACE: in DEMO_SANDBOX_MODE, runs are strictly "
+                            "restricted to bundled demo_repos/ presets."
+                        ),
+                    )
         if request.organization_id and request.organization_id != tenant_ctx.organization_id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -1352,6 +1419,8 @@ def create_app(
                 detail=f"Permission denied: Role '{tenant_ctx.role.value}' lacks RUN_READ permission.",
             )
         return telemetry_store.list_evaluations(organization_id=tenant_ctx.organization_id)
+
+    app.include_router(create_demo_router(get_runner_dep=get_agent_runner))
 
     # -------------------------------------------------------------------------
     # Static Dashboard Mounting

@@ -70,6 +70,7 @@ class LifecycleManager:
         runner: Optional[Any] = None,
         store: Optional[Any] = None,
         lock_dir: Optional[str] = None,
+        watchdog_task: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Executes granular readiness checks for production load balancers and orchestrators.
@@ -169,6 +170,74 @@ class LifecycleManager:
             "fallback_provider": fallback_provider,
         }
 
+        # 6b. Sandbox execution backend readiness + remote worker probe
+        from backend.sandbox.runner import check_sandbox_capability, is_demo_sandbox_enabled
+
+        sandbox_cap = check_sandbox_capability()
+        sandbox_info = {
+            "backend": sandbox_cap.backend,
+            "available": sandbox_cap.available,
+            "demo_sandbox_mode": is_demo_sandbox_enabled(),
+            "ready": sandbox_cap.available,
+            "reason": sandbox_cap.reason,
+        }
+        if sandbox_cap.backend == "docker_remote" and sandbox_cap.available:
+            from backend.sandbox.remote_client import SandboxRemoteClient
+
+            try:
+                worker_ok, worker_reason = SandboxRemoteClient().check_health()
+            except Exception as exc:
+                worker_ok, worker_reason = False, str(exc)
+            sandbox_info["worker_reachable"] = worker_ok
+            sandbox_info["worker_health"] = worker_reason
+            sandbox_info["ready"] = worker_ok
+            if not worker_ok:
+                all_ok = False
+        checks["sandbox_backend"] = sandbox_info
+
+        # 7. Watchdog background task health check
+        from backend.core.config import WATCHDOG_ENABLED
+
+        eff_watchdog_enabled = (
+            os.getenv("WATCHDOG_ENABLED", str(WATCHDOG_ENABLED)).strip().lower() in ("true", "1")
+        )
+
+        if not eff_watchdog_enabled:
+            checks["watchdog"] = {
+                "ready": True,
+                "note": "watchdog_disabled",
+            }
+        elif self._state in (AppLifecycleState.STARTING, AppLifecycleState.DRAINING, AppLifecycleState.STOPPED):
+            checks["watchdog"] = {
+                "ready": True,
+                "state": self._state.value,
+                "note": "lifecycle_transition",
+            }
+        elif watchdog_task is None:
+            checks["watchdog"] = {
+                "ready": True,
+                "note": "watchdog_not_attached",
+            }
+        elif hasattr(watchdog_task, "done") and watchdog_task.done():
+            reason = "task_terminated"
+            try:
+                if hasattr(watchdog_task, "cancelled") and watchdog_task.cancelled():
+                    reason = "task_cancelled"
+                elif hasattr(watchdog_task, "exception") and watchdog_task.exception():
+                    reason = f"task_exception: {watchdog_task.exception()}"
+            except Exception:
+                pass
+            checks["watchdog"] = {
+                "ready": False,
+                "error": f"watchdog_task_terminated ({reason})",
+            }
+            all_ok = False
+        else:
+            checks["watchdog"] = {
+                "ready": True,
+                "state": "running",
+            }
+
         uptime_seconds = (
             round(time.time() - self.startup_time, 2)
             if self.startup_time is not None
@@ -180,6 +249,7 @@ class LifecycleManager:
             "is_ready": all_ok,
             "lifecycle_state": self._state.value,
             "uptime_seconds": uptime_seconds,
+            "sandbox_backend": sandbox_info,
             "checks": checks,
         }
 

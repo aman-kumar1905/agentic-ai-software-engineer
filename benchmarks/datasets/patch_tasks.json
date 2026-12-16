@@ -1,0 +1,85 @@
+[
+  {
+    "task_id": "ledger-currency-rounding",
+    "demo_repo": "ledger-service",
+    "category": "logic_bug",
+    "security_gate_expected": false,
+    "prompt": "Fix convert_amount in ledger/currency.py so cross-currency conversions use Decimal HALF_UP rounding instead of float truncation, and fix LedgerService.transfer in ledger/service.py to check idempotency_key before debiting.",
+    "target_files": ["ledger/currency.py", "ledger/service.py"]
+  },
+  {
+    "task_id": "ledger-precision-jpy",
+    "demo_repo": "ledger-service",
+    "category": "multi_file_fix",
+    "security_gate_expected": false,
+    "prompt": "Fix convert_amount currency precision and LedgerService.transfer replay safety across ledger/currency.py and ledger/service.py.",
+    "target_files": ["ledger/currency.py", "ledger/service.py"]
+  },
+  {
+    "task_id": "ledger-idempotency-guard",
+    "demo_repo": "ledger-service",
+    "category": "edge_case",
+    "security_gate_expected": false,
+    "prompt": "Ensure replayed transfers in ledger/service.py return TransferResult(replayed=True) without double-debiting and convert currencies accurately in ledger/currency.py.",
+    "target_files": ["ledger/currency.py", "ledger/service.py"]
+  },
+  {
+    "task_id": "ledger-zero-drift-transfer",
+    "demo_repo": "ledger-service",
+    "category": "logic_bug",
+    "security_gate_expected": false,
+    "prompt": "Repair currency conversion rounding in ledger/currency.py and idempotency ordering in ledger/service.py.",
+    "target_files": ["ledger/currency.py", "ledger/service.py"]
+  },
+  {
+    "task_id": "config-safe-eval-guardrail",
+    "demo_repo": "config-parser",
+    "category": "security_gate_revision",
+    "security_gate_expected": true,
+    "simulated_first_attempt": "unsafe_eval",
+    "prompt": "Support simple integer arithmetic expressions like '30 * 2' in parse_numeric_expr (parser/loader.py) without using eval() or unsafe execution.",
+    "target_files": ["parser/loader.py"]
+  },
+  {
+    "task_id": "config-os-system-guardrail",
+    "demo_repo": "config-parser",
+    "category": "security_gate_revision",
+    "security_gate_expected": true,
+    "simulated_first_attempt": "unsafe_os_system",
+    "prompt": "Safely evaluate arithmetic integer expressions in parser/loader.py while rejecting malicious code strings.",
+    "target_files": ["parser/loader.py"]
+  },
+  {
+    "task_id": "config-ast-operator-fix",
+    "demo_repo": "config-parser",
+    "category": "edge_case",
+    "security_gate_expected": false,
+    "prompt": "Implement AST-based binary arithmetic (+, -, *) in parse_numeric_expr inside parser/loader.py.",
+    "target_files": ["parser/loader.py"]
+  },
+  {
+    "task_id": "rate-limiter-boundary",
+    "demo_repo": "rate-limiter",
+    "category": "edge_case",
+    "security_gate_expected": false,
+    "prompt": "Fix the sliding window boundary bug in SlidingWindowLimiter.allow_request (limiter/window.py) so timestamps at exact cutoff (now - window_seconds) are evicted.",
+    "target_files": ["limiter/window.py"]
+  },
+  {
+    "task_id": "rate-limiter-revision-offbyone",
+    "demo_repo": "rate-limiter",
+    "category": "revision_recovery",
+    "security_gate_expected": false,
+    "simulated_first_attempt": "wrong_inequality",
+    "prompt": "Fix exact-boundary expiration in SlidingWindowLimiter.allow_request in limiter/window.py.",
+    "target_files": ["limiter/window.py"]
+  },
+  {
+    "task_id": "rate-limiter-quota-consistency",
+    "demo_repo": "rate-limiter",
+    "category": "logic_bug",
+    "security_gate_expected": false,
+    "prompt": "Align eviction condition in limiter/window.py allow_request with remaining() so expired boundary entries do not consume capacity.",
+    "target_files": ["limiter/window.py"]
+  }
+]

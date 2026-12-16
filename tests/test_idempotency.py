@@ -783,3 +783,35 @@ class TestTelemetryAndObservability:
         ev = rec_events[0]
         assert ev.details.get("pr_number") == 555
         assert ev.details.get("outcome") == "RECONCILED"
+
+
+class TestIdempotencyDBPathFallback:
+    def test_empty_idempotency_db_path_falls_back_to_default(self, monkeypatch):
+        """Regression test: Empty IDEMPOTENCY_DB_PATH must fall back to default path."""
+        monkeypatch.setattr(IdempotencyStore, "_init_db", lambda self: None)
+        monkeypatch.setenv("IDEMPOTENCY_DB_PATH", "")
+        store = IdempotencyStore()
+        assert store.db_path == "workspace/idempotency.db"
+
+    def test_whitespace_idempotency_db_path_falls_back_to_default(self, monkeypatch):
+        """Whitespace-only IDEMPOTENCY_DB_PATH must also fall back to default."""
+        monkeypatch.setattr(IdempotencyStore, "_init_db", lambda self: None)
+        monkeypatch.setenv("IDEMPOTENCY_DB_PATH", "   ")
+        store = IdempotencyStore()
+        assert store.db_path == "workspace/idempotency.db"
+
+    def test_custom_idempotency_db_path_works(self, monkeypatch, tmp_path):
+        """Valid non-empty IDEMPOTENCY_DB_PATH is respected and functional."""
+        custom_db = str(tmp_path / "custom_idempotency.db")
+        monkeypatch.setenv("IDEMPOTENCY_DB_PATH", custom_db)
+        store = IdempotencyStore()
+        assert store.db_path == custom_db
+        status, run_id, cached = store.check_or_reserve(
+            organization_id="test-org",
+            idempotency_key="test-key-custom",
+            operation="test-op",
+            params={"param": "val"},
+            pending_run_id="run-1",
+        )
+        assert status == "NEW"
+        assert run_id == "run-1"

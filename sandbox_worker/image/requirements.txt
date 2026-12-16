@@ -1,0 +1,6 @@
+# Pinned tooling baked into the sandbox execution image. Pin exact
+# versions (not just lower bounds) before this image is ever used for a
+# real deployment - update deliberately, not implicitly, on rebuild.
+pytest
+ruff
+mypy

@@ -67,8 +67,12 @@ class IdempotencyStore:
     atomic reservation and replay across process restarts and workers.
     """
 
-    def __init__(self, db_path: str = "workspace/idempotency.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        if db_path is None:
+            env_path = os.getenv("IDEMPOTENCY_DB_PATH")
+            self.db_path = env_path if env_path and env_path.strip() else "workspace/idempotency.db"
+        else:
+            self.db_path = db_path
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:

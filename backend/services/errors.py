@@ -249,6 +249,7 @@ def classify_llm_exception(exc: Exception, provider: Optional[str] = None) -> LL
         or "504" in exc_str
         or "connection reset" in exc_str
         or "connection refused" in exc_str
+        or "connection error" in exc_str
         or "server error" in exc_str
         or "service unavailable" in exc_str
     ):

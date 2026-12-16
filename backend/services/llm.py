@@ -86,7 +86,22 @@ def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
     groq_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY)
 
     if eff_provider == "nvidia":
-        from langchain_nvidia_ai_endpoints import ChatNVIDIA
+        from langchain_nvidia_ai_endpoints import ChatNVIDIA, register_model, Model
+        from langchain_nvidia_ai_endpoints._statics import MODEL_TABLE
+
+        if model not in MODEL_TABLE:
+            try:
+                register_model(
+                    Model(
+                        id=model,
+                        model_type="chat",
+                        client="ChatNVIDIA",
+                        endpoint="https://integrate.api.nvidia.com/v1/chat/completions",
+                    )
+                )
+            except Exception:
+                pass
+
         # Historical note (model since migrated away from, 2026-09-24 - see
         # _DEFAULT_MODELS above): openai/gpt-oss-* previously received a
         # `reasoning_effort="low"` constructor kwarg, on the theory that it

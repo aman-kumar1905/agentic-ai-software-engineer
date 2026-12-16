@@ -21,6 +21,23 @@ def validate_python_syntax(code: str) -> Tuple[bool, Optional[str]]:
         return False, f"Error: {str(e)}"
 
 
+def strip_markdown_fence(code: str) -> str:
+    """
+    Strips outer markdown code block fences (e.g. ```python ... ```) if present.
+    """
+    if not code:
+        return code
+    stripped = code.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if lines and lines[0].strip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines)
+    return code
+
+
 class SafePatcher:
     """
     Safely applies patches to code strings and validates the output syntax for Python files.
@@ -61,6 +78,16 @@ class SafePatcher:
         # Validate syntax if the target file is a Python file
         if patch.file_path.lower().endswith(".py"):
             is_valid, error_msg = validate_python_syntax(applied)
+            if not is_valid:
+                # If the LLM wrapped the snippet in markdown code fences, strip and re-validate
+                cleaned = strip_markdown_fence(applied)
+                if cleaned != applied:
+                    is_valid_cleaned, error_cleaned = validate_python_syntax(cleaned)
+                    if is_valid_cleaned:
+                        applied = cleaned
+                        is_valid = True
+                        error_msg = None
+
             if not is_valid:
                 return PatchValidationResult(
                     is_valid=False,

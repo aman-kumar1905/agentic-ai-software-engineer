@@ -580,3 +580,123 @@ class TestShutdownTelemetry:
                 _, kwargs = mock_collector.on_shutdown_interrupted.call_args
                 assert "Simulated drain failure" in kwargs["reason"]
         runner.close()
+
+
+# ============================================================================
+# Watchdog lifespan integration & shutdown ordering
+# ============================================================================
+
+class TestLifespanWatchdog:
+    """Tests for Phase 8 Step 5 / Step 6: StuckRunWatchdog integration into application lifespan."""
+
+    def test_lifespan_starts_watchdog_background_task(self, temp_workspace):
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+
+        with TestClient(app) as client:
+            assert hasattr(app.state, "watchdog_task")
+            assert app.state.watchdog_task is not None
+            assert not app.state.watchdog_task.done()
+            assert hasattr(app.state, "watchdog_stop_event")
+            assert not app.state.watchdog_stop_event.is_set()
+
+        # After shutdown, watchdog task must be done and stop_event set
+        assert app.state.watchdog_stop_event.is_set()
+        assert app.state.watchdog_task.done()
+        runner.close()
+
+    def test_lifespan_respects_watchdog_disabled_flag(self, temp_workspace, monkeypatch):
+        monkeypatch.setenv("WATCHDOG_ENABLED", "false")
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+
+        with TestClient(app) as client:
+            watchdog_task = getattr(app.state, "watchdog_task", None)
+            assert watchdog_task is None
+
+        runner.close()
+
+    def test_lifespan_stops_watchdog_before_closing_telemetry_store(self, temp_workspace):
+        """
+        Verifies that shutdown coordinates watchdog task termination before
+        telemetry_store.close() is called, so worker threads are never left
+        operating on a closed database connection.
+        """
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+        close_events = []
+
+        from backend.observability.store import telemetry_store
+        original_close = telemetry_store.close
+
+        def tracked_close():
+            # When telemetry_store closes, watchdog task must ALREADY be done!
+            watchdog_task = getattr(app.state, "watchdog_task", None)
+            close_events.append({
+                "watchdog_done_when_store_closed": watchdog_task.done() if watchdog_task else True
+            })
+            original_close()
+
+        with patch.object(telemetry_store, "close", side_effect=tracked_close):
+            with TestClient(app) as client:
+                pass
+
+        assert len(close_events) == 1
+        assert close_events[0]["watchdog_done_when_store_closed"] is True
+        runner.close()
+
+    def test_readiness_reports_watchdog_healthy_when_running(self, temp_workspace):
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+
+        with TestClient(app) as client:
+            res = client.get("/health/ready")
+            assert res.status_code == 200
+            data = res.json()
+            assert "watchdog" in data["checks"]
+            assert data["checks"]["watchdog"]["ready"] is True
+            assert data["checks"]["watchdog"]["state"] == "running"
+
+        runner.close()
+
+    def test_readiness_reports_watchdog_unhealthy_when_task_terminated(self, temp_workspace):
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+
+        with TestClient(app) as client:
+            # Cancel the background task unexpectedly while app is running
+            app.state.watchdog_task.cancel()
+            time.sleep(0.05)
+
+            res = client.get("/health/ready")
+            assert res.status_code == 503
+            data = res.json()
+            assert data["checks"]["watchdog"]["ready"] is False
+            assert "watchdog_task_terminated" in data["checks"]["watchdog"]["error"]
+
+        runner.close()
+
+    def test_readiness_reports_watchdog_disabled_when_flag_false(self, temp_workspace, monkeypatch):
+        monkeypatch.setenv("WATCHDOG_ENABLED", "false")
+        runner = AgentRunner(checkpoint_db_path=temp_workspace["checkpoints_db"])
+        app = create_app(runner=runner)
+
+        with TestClient(app) as client:
+            res = client.get("/health/ready")
+            assert res.status_code == 200
+            data = res.json()
+            assert "watchdog" in data["checks"]
+            assert data["checks"]["watchdog"]["ready"] is True
+            assert data["checks"]["watchdog"]["note"] == "watchdog_disabled"
+
+        runner.close()
+
+    def test_readiness_reports_no_watchdog_failure_during_draining(self, temp_workspace):
+        from backend.api.lifecycle import LifecycleManager, AppLifecycleState
+        lifecycle = LifecycleManager(initial_state=AppLifecycleState.DRAINING)
+        report = lifecycle.check_readiness(watchdog_task=None)
+        assert "watchdog" in report["checks"]
+        assert report["checks"]["watchdog"]["ready"] is True
+        assert report["checks"]["watchdog"]["note"] == "lifecycle_transition"
+
+

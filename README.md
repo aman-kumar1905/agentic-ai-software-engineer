@@ -5,8 +5,11 @@ An agentic software-engineering control plane: given a natural-language task and
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1c1c1c)
 ![FastAPI](https://img.shields.io/badge/api-FastAPI-009688)
-![Tests](https://img.shields.io/badge/tests-768%20passed-brightgreen)
+![CI](https://img.shields.io/github/actions/workflow/status/agentic-ai-software-engineer/agentic-ai-software-engineer/ci.yml?label=CI)
+[![Benchmarks](https://img.shields.io/badge/benchmarks-verified-blue)](docs/BENCHMARKS.md)
 [![License](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+
+> **Live Recruiter Demo:** Launch **Instant Interactive Replay** (zero API keys required) or trigger rate-limited live sandboxed runs against the 3 bundled sample repositories (`demo_repos/`) — see [Deployment](#-deployment-render--vercel--ec2-sandbox-worker) to point a Vercel frontend at your Render API.
 
 This is not "generate a diff and stop." The pipeline is a durable, resumable state machine: every run persists to a SQLite-backed checkpointer, so a run paused at the human-approval gate survives a server restart and resumes exactly where it left off. Nothing reaches GitHub without an explicit, hash-bound human decision.
 
@@ -184,7 +187,41 @@ frontend/
 tests/    # backend regression suite (pytest)
 ```
 
+## Verified Benchmarks
+
+All metrics below are measured directly from reproducible scripts in [`benchmarks/`](benchmarks/) and documented with full methodology and reproduction commands in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
+### Hybrid Code Retrieval (`36` queries across `demo_repos/` + `backend/`, local 384-d FAISS)
+
+| Method | Recall@5 | MRR@5 | P95 Latency |
+| :--- | :---: | :---: | :---: |
+| BM25 Only (`SimpleBM25Index`) | `1.0000` (100.0%) | `0.8981` | `0.414 ms` |
+| Dense FAISS Only (`384d`) | `0.5556` (55.6%) | `0.4676` | `0.150 ms` |
+| **Hybrid RRF (BM25 + FAISS)** | **`0.9722` (97.2%)** | **`0.9167`** | **`0.807 ms`** |
+
+### End-to-End 10-Task Pipeline & Chaos Failover
+
+| Benchmark Suite | Metric | Measured Result |
+| :--- | :--- | :---: |
+| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | First-Pass QA Pass Rate | `70.0%` (`7/10`) |
+| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Post-Revision Resolution (`<= 3` cycles) | `100.0%` (`10/10`) |
+| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Security-Gate Block & Safe Revision (`2/2`) | `100.0%` |
+| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Median / P95 Pipeline Latency | `937.66 ms` / `1809.06 ms` |
+| Chaos LLM Failover (`eval_failover.py`) | Transient Timeout/429 Recovery (`nvidia -> groq -> gemini`) | `100.0%` (`+41.24 ms` mean overhead) |
+| Chaos LLM Failover (`eval_failover.py`) | Non-Retryable Auth (401) Fail-Closed Rate | `100.0%` |
+
 ## Local Setup
+
+### Option A: 1-Command Full-Stack Docker Compose
+
+```bash
+docker compose up --build
+```
+
+- Frontend UI: `http://localhost:5173` (includes **Interactive Recruiter Demo** presets & replays)
+- Backend API: `http://127.0.0.1:8000` (`/health`, `/health/ready`, `/api/v1/demo/presets`)
+
+### Option B: Native Local Development
 
 **Prerequisites:** Python 3.11+, Node.js, Git.
 
@@ -217,6 +254,17 @@ npm run dev
 
 - Backend: `http://127.0.0.1:8000`
 - Frontend: `http://localhost:5173` (proxies `/api` and `/health` to the backend in dev mode)
+
+## Deployment (Render + Vercel + EC2 Sandbox Worker)
+
+1. **Backend API on Render (`render.yaml`):**
+   - Uses `render.yaml` with `DEMO_SANDBOX_MODE=true` (strictly restricts demo execution to bundled `demo_repos/` while rejecting arbitrary external repos in public demo mode) and mounts a persistent `/opt/render/project/src/workspace` disk for SQLite WAL checkpoints/telemetry.
+   - Set `FRONTEND_ORIGINS=https://<your-vercel-app>.vercel.app`, `NVIDIA_API_KEY`, and optional `GEMINI_API_KEY` / `GROQ_API_KEY`.
+2. **Frontend Control Plane on Vercel (`frontend/`):**
+   - Deploy `frontend/` with root directory `frontend`, `frontend/vercel.json` SPA rewrites, and `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` (see `frontend/.env.example`).
+3. **Production Isolated Docker Sandbox Worker on AWS EC2 (`sandbox_worker/`):**
+   - For non-demo arbitrary multi-tenant repositories, deploy `sandbox_worker/` (`sandbox_worker/infrastructure/` + hardened container execution with `--network=none`, `--read-only`, capability drops, HMAC-SHA256 tenant signing) and configure `SANDBOX_EXECUTION_BACKEND=docker_remote`, `SANDBOX_WORKER_URL`, `SANDBOX_WORKER_AUTH_TOKEN`, and `SANDBOX_WORKER_TENANT_SIGNING_SECRET`.
+   - `GET /health/ready` reports `sandbox_backend` status and actively probes the worker `/health` endpoint when `docker_remote` is enabled.
 
 ## API / Health Endpoints
 

@@ -331,6 +331,8 @@ class TestDeveloperNodeExactSnippetContainment:
 
         output = developer_node(state)
         assert len(output["generated_patches"]) == 1
+        assert output["generated_patches"][0].file_path == "src/new/module.py"
+        assert output["generated_patches"][0].updated_code_snippet == "def run():\n    return True\n"
+        # The persistent workspace remains unchanged before git_prepare_node.
         written = workspace_dir / "src" / "new" / "module.py"
-        assert written.exists()
-        assert written.read_text(encoding="utf-8") == "def run():\n    return True\n"
+        assert not written.exists()

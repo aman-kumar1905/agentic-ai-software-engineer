@@ -1,0 +1,33 @@
+# TLS termination for the sandbox worker via Caddy's automatic Let's
+# Encrypt certificate issuance. Install to /etc/caddy/Caddyfile, then:
+#   sudo systemctl enable --now caddy
+#
+# Requires a real DNS A record pointing <your-worker-hostname> at this
+# instance's public IP before Caddy can obtain a certificate - Let's
+# Encrypt validates domain ownership over the public internet, it cannot
+# issue a cert for a bare IP address.
+#
+# If Caddy isn't available via the AMI's package manager (see
+# ec2-user-data.sh's note), download a static binary instead:
+#   curl -o /usr/local/bin/caddy -L \
+#     "https://caddyserver.com/api/download?os=linux&arch=arm64" \
+#     (arch=amd64 for t3/t2 instances)
+#   chmod +x /usr/local/bin/caddy
+
+<your-worker-hostname.example.com> {
+    reverse_proxy 127.0.0.1:8080
+
+    # Defense-in-depth: even though the worker's own middleware already
+    # rejects oversized requests, cap what Caddy will even read from the
+    # client - matches sandbox_worker.config.HARD_MAX_REQUEST_BODY_BYTES.
+    request_body {
+        max_size 5MB
+    }
+
+    # Never forward the worker's own responses' internals into Caddy's
+    # own access log beyond the standard method/path/status/latency.
+    log {
+        output file /var/log/caddy/sandbox-worker-access.log
+        format json
+    }
+}

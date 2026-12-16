@@ -1,11 +1,17 @@
-from typing import Optional
+import time
+from typing import Any, Dict, Optional
 
 from backend.graph.state import AgentState
 from backend.schemas.routing import TaskType
 from backend.schemas.knowledge import KnowledgeAnswer
 from backend.schemas.planning import ExecutionPlan
 from backend.schemas.qa import QualityCheck, QualityCheckStatus, FailureCategory
-from backend.observability.telemetry import collect_usage, invoke_structured, merge_usage
+from backend.observability.telemetry import (
+    collect_llm_telemetry,
+    collect_usage,
+    invoke_structured,
+    merge_usage,
+)
 from backend.observability.collector import telemetry_collector
 from backend.schemas.telemetry import TelemetryEventType
 from backend.graph.cancellation import check_cancelled, mark_activity
@@ -41,26 +47,89 @@ def _resolve_project_path(state: AgentState):
     return resolve_workspace_path(state.get("organization_id", "default-org"), project_id)
 
 
+def _record_node_telemetry(
+    state: AgentState,
+    node_name: str,
+    duration_ms: float,
+    llm_calls: list,
+    event_type: Optional[TelemetryEventType] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Captures truthful per-node provider, model, duration, and failover telemetry
+    and emits an ordered run event when run_id is set.
+    """
+    last_call = llm_calls[-1] if llm_calls else {}
+    any_fallback = any(bool(c.get("fallback_triggered")) for c in llm_calls)
+    fallback_chain = list(last_call.get("fallback_chain") or [])
+    provider = last_call.get("provider")
+    model = last_call.get("model")
+    rounded_ms = round(float(duration_ms), 2)
+
+    entry = {
+        "node": node_name,
+        "provider": provider or "none",
+        "model": model or "none",
+        "duration_ms": rounded_ms,
+        "fallback_triggered": any_fallback,
+        "fallback_chain": fallback_chain,
+    }
+    history = list(state.get("node_telemetry") or [])
+    history.append(entry)
+
+    run_id = state.get("run_id")
+    if run_id and event_type is not None:
+        meta = dict(metadata or {})
+        meta.update({
+            "node": node_name,
+            "provider": entry["provider"],
+            "model": entry["model"],
+            "duration_ms": rounded_ms,
+            "fallback_triggered": any_fallback,
+            "fallback_chain": fallback_chain,
+        })
+        telemetry_collector.emit_event(
+            run_id=run_id,
+            event_type=event_type,
+            node=node_name,
+            duration_ms=rounded_ms,
+            details=meta,
+            organization_id=state.get("organization_id", "default-org"),
+            model_name=model,
+            provider=provider,
+        )
+
+    updates: Dict[str, Any] = {"node_telemetry": history}
+    if provider and provider != "unknown":
+        updates["provider"] = provider
+    if model and model != "unknown":
+        updates["model"] = model
+    return updates
+
+
 def router_node(state: AgentState) -> dict:
     check_cancelled(state)
     mark_activity(state, "router")
-    routing = route_task(state["user_message"])
+    t0 = time.perf_counter()
+    with collect_llm_telemetry() as llm_calls:
+        routing = route_task(state["user_message"])
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.ROUTING_COMPLETED,
-            metadata={
-                "task_type": getattr(routing.task_type, "value", str(routing.task_type)),
-                "requires_planning": getattr(routing, "requires_planning", False),
-                "requires_knowledge": getattr(routing, "requires_knowledge", False),
-            },
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="router",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.ROUTING_COMPLETED,
+        metadata={
+            "task_type": getattr(routing.task_type, "value", str(routing.task_type)),
+            "requires_planning": getattr(routing, "requires_planning", False),
+            "requires_knowledge": getattr(routing, "requires_knowledge", False),
+        },
+    )
 
     return {
-        "routing": routing
+        "routing": routing,
+        **tel_updates,
     }
 
 
@@ -148,6 +217,7 @@ def format_categorized_context(chunks: list) -> str:
 def planner_node(state: AgentState) -> dict:
     check_cancelled(state)
     mark_activity(state, "planner")
+    t0 = time.perf_counter()
     repo_context = state.get("repo_context")
     repo_evidence = None
     if repo_context:
@@ -168,25 +238,26 @@ def planner_node(state: AgentState) -> dict:
             except Exception:
                 pass
 
-    with collect_usage() as usage:
+    with collect_usage() as usage, collect_llm_telemetry() as llm_calls:
         plan = create_plan(
             state["user_message"],
             state["routing"],
             repo_evidence=repo_evidence,
         )
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.PLAN_CREATED,
-            metadata={"goal": plan.goal, "steps_count": len(plan.steps)},
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="planner",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.PLAN_CREATED,
+        metadata={"goal": plan.goal, "steps_count": len(plan.steps)},
+    )
 
     return {
         "plan": plan,
         "metrics": merge_usage(state.get("metrics"), usage),
+        **tel_updates,
     }
 
 
@@ -278,19 +349,20 @@ def knowledge_node(state: AgentState) -> dict:
     except Exception as e:
         print(f"Vector search retrieval error: {e}")
 
-    try:
-        knowledge = answer_from_project(
-            project_id=project_id,
-            question=state["user_message"],
-            documents=docs,
-            organization_id=organization_id,
-        )
-    except Exception as e:
-        knowledge = KnowledgeAnswer(
-            answer=f"Vector store not indexed yet: {e}",
-            sources=[],
-            sufficient_context=False,
-        )
+    with collect_llm_telemetry() as llm_calls:
+        try:
+            knowledge = answer_from_project(
+                project_id=project_id,
+                question=state["user_message"],
+                documents=docs,
+                organization_id=organization_id,
+            )
+        except Exception as e:
+            knowledge = KnowledgeAnswer(
+                answer=f"Vector store not indexed yet: {e}",
+                sources=[],
+                sufficient_context=False,
+            )
 
     retriever = HybridRetriever()
     search_results = retriever.retrieve(
@@ -391,14 +463,14 @@ def knowledge_node(state: AgentState) -> dict:
         sufficient_context=is_sufficient,
     )
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.RAG_COMPLETED,
-            metadata={"rag_status": rag_status, "docs_count": len(repo_context)},
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="knowledge",
+        duration_ms=duration * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.RAG_COMPLETED,
+        metadata={"rag_status": rag_status, "docs_count": len(repo_context)},
+    )
 
     return {
         "knowledge": knowledge,
@@ -406,6 +478,7 @@ def knowledge_node(state: AgentState) -> dict:
         "rag_evaluation": eval_result,
         "rag_telemetry": telemetry,
         "rag_status": rag_status,
+        **tel_updates,
     }
 
 
@@ -517,15 +590,6 @@ def _materialize_developer_changes(
             # this into the existing bounded revision loop instead.
             raise PatchWrapperArtifactError(ch.file_path, wrapper_reason)
 
-        try:
-            abs_f.parent.mkdir(parents=True, exist_ok=True)
-            with open(abs_f, "w", encoding="utf-8") as f:
-                f.write(ch.content)
-        except OSError as e:
-            raise ValueError(
-                f"Failed to materialize generated file change for "
-                f"'{ch.file_path}': {e}"
-            ) from e
 
         patches.append(
             FilePatch(
@@ -587,6 +651,7 @@ def _advisory_developer_result(generated_patches, fallback):
 def developer_node(state: AgentState) -> dict:
     check_cancelled(state)
     mark_activity(state, "developer")
+    t0 = time.perf_counter()
     plan = state.get("plan")
     if plan is None:
         plan = ExecutionPlan(
@@ -603,7 +668,7 @@ def developer_node(state: AgentState) -> dict:
             sufficient_context=True,
         )
 
-    with collect_usage() as usage:
+    with collect_usage() as usage, collect_llm_telemetry() as llm_calls:
         # generate_code_changes() (the context-blind path - see
         # backend/agents/developer.py) is deliberately NOT called here
         # unconditionally. It only runs further below, as a genuine
@@ -688,6 +753,9 @@ STRUCTURED REPOSITORY CONTEXT:
 {context_str}
 
 Return a list of precise FilePatches. For each patch, provide the file path, the exact original code snippet to be replaced, and the updated code snippet.
+
+CRITICAL FORMATTING RULE:
+- Do NOT wrap updated_code_snippet in markdown code blocks or backticks (e.g. ```python or ```). Provide only the raw source code text.
 
 Modify ONLY what the user's request actually asks for. Preserve all unrelated existing content exactly as shown - do not rewrite, reformat, reorder, or paraphrase any part of a file the user did not ask you to change, and do not remove existing sections.
 
@@ -800,12 +868,6 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
                         )
                         generated_patches = []
                         break
-                    try:
-                        abs_file_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(abs_file_path, "w", encoding="utf-8") as f:
-                            f.write(val_result.applied_content)
-                    except Exception as e:
-                        print(f"Notice: could not write patched file: {e}")
                 generated_patches.append(patch)
 
         # Skipped when the exact-snippet path hit a recoverable mismatch
@@ -848,14 +910,14 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
             from backend.qa.judge import StructuredQAJudge
             developer_qa_result = StructuredQAJudge.evaluate(checks=[recoverable_patch_failure_check])
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.DEVELOPMENT_COMPLETED,
-            metadata={"patches_count": len(generated_patches)},
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="developer",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.DEVELOPMENT_COMPLETED,
+        metadata={"patches_count": len(generated_patches)},
+    )
 
     result = {
         # Derived from the real, validated generated_patches whenever they
@@ -880,6 +942,7 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
         "metrics": merge_usage(state.get("metrics"), usage),
         "pre_patch_snapshots": pre_patch_snapshots,
         "true_original_snapshots": true_original_snapshots,
+        **tel_updates,
     }
     if developer_qa_result is not None:
         # Set only for the narrow recoverable patch-application mismatch
@@ -895,6 +958,7 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
 def qa_node(state: AgentState) -> dict:
     check_cancelled(state)
     mark_activity(state, "qa")
+    t0 = time.perf_counter()
     plan = state.get("plan")
     if plan is None:
         plan = ExecutionPlan(
@@ -909,13 +973,14 @@ def qa_node(state: AgentState) -> dict:
     # _advisory_developer_result). The reviewer remains fully advisory -
     # its FAIL still participates in StructuredQAJudge's existing
     # aggregation policy (backend/qa/judge.py) unchanged.
-    llm_qa_result = review_code_changes(
-        user_request=state["user_message"],
-        plan=plan,
-        developer_result=_advisory_developer_result(
-            state.get("generated_patches"), state["developer_result"]
-        ),
-    )
+    with collect_llm_telemetry() as llm_calls:
+        llm_qa_result = review_code_changes(
+            user_request=state["user_message"],
+            plan=plan,
+            developer_result=_advisory_developer_result(
+                state.get("generated_patches"), state["developer_result"]
+            ),
+        )
 
     project_id = state.get("project_id", "test_project")
     from backend.qa.pipeline import QualityPipeline
@@ -945,6 +1010,7 @@ def qa_node(state: AgentState) -> dict:
         user_request=state["user_message"],
         original_file_snapshots=state.get("pre_patch_snapshots"),
         true_original_snapshots=state.get("true_original_snapshots"),
+        tenant_id=org_id,
     )
 
     # 3. Structured QA Judge Evaluation with Strict Objective Priority
@@ -955,21 +1021,22 @@ def qa_node(state: AgentState) -> dict:
         llm_qa_result=llm_qa_result,
     )
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.QA_COMPLETED,
-            metadata={
-                "qa_status": getattr(qa_result, "status", None),
-                "summary": (getattr(qa_result, "summary", "") or "")[:100],
-            },
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="qa",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.QA_COMPLETED,
+        metadata={
+            "qa_status": getattr(qa_result, "status", None),
+            "summary": (getattr(qa_result, "summary", "") or "")[:100],
+        },
+    )
 
     return {
         "qa_result": qa_result,
         "test_result": test_result,
+        **tel_updates,
     }
 
 
@@ -1043,6 +1110,12 @@ def qa_router(state: AgentState) -> str:
     if status == "PASS":
         return "pass"
 
+    # Infrastructure/sandbox failure is unrecoverable via code revision;
+    # route directly to END (max_retries) rather than wasting tokens in revision loops.
+    from backend.schemas.qa import FailureCategory
+    if getattr(qa_result, "failure_category", None) == FailureCategory.SANDBOX_UNAVAILABLE.value:
+        return "max_retries"
+
     if revision_count >= MAX_REVISIONS:
         return "max_retries"
 
@@ -1061,7 +1134,6 @@ def revision_node(state: AgentState) -> dict:
     from backend.revision.analyzer import ErrorTraceAnalyzer
     from backend.schemas.developer import DeveloperResult
     from backend.vcs.git_manager import GitWorkspaceManager
-    from backend.core.config import LLM_MODEL_NAME, LLM_PROVIDER
 
     revision_count = state.get("revision_count", 0)
 
@@ -1112,7 +1184,7 @@ def revision_node(state: AgentState) -> dict:
     )
 
     # 5. Revise code changes
-    with collect_usage() as usage:
+    with collect_usage() as usage, collect_llm_telemetry() as llm_calls:
         revised_result = revise_code_changes(
             user_request=state["user_message"],
             plan=plan,
@@ -1228,6 +1300,11 @@ def revision_node(state: AgentState) -> dict:
     if applied_patch and applied_patch.updated_code_snippet:
         new_patch_hash = GitWorkspaceManager.compute_patch_hash(applied_patch.updated_code_snippet)
 
+    last_llm = llm_calls[-1] if llm_calls else {}
+    actual_provider = last_llm.get("provider") or state.get("provider") or "unknown"
+    actual_model = last_llm.get("model") or state.get("model") or "unknown"
+    rev_duration_s = round(time.time() - start_rev, 2)
+
     attempt = RevisionAttempt(
         attempt_number=new_revision_count,
         failing_tests=analysis.failing_tests,
@@ -1238,20 +1315,20 @@ def revision_node(state: AgentState) -> dict:
         failure_category=failure_category,
         previous_patch_hash=previous_patch_hash,
         new_patch_hash=new_patch_hash,
-        model=LLM_MODEL_NAME or LLM_PROVIDER,
-        provider=LLM_PROVIDER,
-        duration_seconds=round(time.time() - start_rev, 2),
+        model=actual_model,
+        provider=actual_provider,
+        duration_seconds=rev_duration_s,
     )
     revision_history.add_attempt(attempt)
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.REVISION_COMPLETED,
-            metadata={"revision_count": new_revision_count, "failure_category": failure_category},
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="revision",
+        duration_ms=rev_duration_s * 1000.0,
+        llm_calls=llm_calls,
+        event_type=TelemetryEventType.REVISION_COMPLETED,
+        metadata={"revision_count": new_revision_count, "failure_category": failure_category},
+    )
 
     return {
         "developer_result": revised_result,
@@ -1262,6 +1339,7 @@ def revision_node(state: AgentState) -> dict:
         "metrics": merge_usage(state.get("metrics"), usage),
         "pre_patch_snapshots": pre_patch_snapshots,
         "true_original_snapshots": true_original_snapshots,
+        **tel_updates,
     }
 
 
@@ -1272,6 +1350,7 @@ def git_prepare_node(state: AgentState) -> dict:
     """
     check_cancelled(state)
     mark_activity(state, "git_prepare")
+    t0 = time.perf_counter()
     from backend.vcs.git_manager import GitWorkspaceManager
     from backend.vcs.models import GitDiffSummary
 
@@ -1285,6 +1364,12 @@ def git_prepare_node(state: AgentState) -> dict:
         # No patches to stage or no workspace; produce an empty diff summary
         branch_name = GitWorkspaceManager.generate_branch_name(task_id)
         empty_hash = GitWorkspaceManager.compute_patch_hash("")
+        tel_updates = _record_node_telemetry(
+            state=state,
+            node_name="git_prepare",
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+            llm_calls=[],
+        )
         return {
             "git_diff": GitDiffSummary(
                 branch_name=branch_name,
@@ -1297,6 +1382,7 @@ def git_prepare_node(state: AgentState) -> dict:
                 risk_reasons=["No file patches to apply."],
             ),
             "patch_hash": empty_hash,
+            **tel_updates,
         }
 
     try:
@@ -1319,9 +1405,16 @@ def git_prepare_node(state: AgentState) -> dict:
             risk_reasons=[f"Diff preparation encountered an error: {e}"],
         )
 
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="git_prepare",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=[],
+    )
     return {
         "git_diff": diff_summary,
         "patch_hash": diff_summary.patch_hash,
+        **tel_updates,
     }
 
 
@@ -1332,6 +1425,7 @@ def policy_node(state: AgentState) -> dict:
     """
     check_cancelled(state)
     mark_activity(state, "policy")
+    t0 = time.perf_counter()
     from backend.policy.evaluator import PolicyEvaluator
     from backend.schemas.policy import PolicyConfig, PolicyDecision
 
@@ -1383,22 +1477,23 @@ def policy_node(state: AgentState) -> dict:
     if result.decision == PolicyDecision.BLOCK:
         approval_status = "POLICY_BLOCKED"
 
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.POLICY_EVALUATED,
-            metadata={
-                "decision": getattr(result.decision, "value", str(result.decision)),
-                "risk_score": str(risk_score),
-            },
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="policy",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=[],
+        event_type=TelemetryEventType.POLICY_EVALUATED,
+        metadata={
+            "decision": getattr(result.decision, "value", str(result.decision)),
+            "risk_score": str(risk_score),
+        },
+    )
 
     return {
         "policy_result": result,
         "policy_telemetry": telemetry,
         "approval_status": approval_status,
+        **tel_updates,
     }
 
 
@@ -1596,6 +1691,7 @@ def git_commit_node(state: AgentState) -> dict:
     """
     check_cancelled(state)
     mark_activity(state, "git_commit")
+    t0 = time.perf_counter()
     from backend.vcs.git_manager import GitWorkspaceManager
 
     git_diff = state.get("git_diff")
@@ -1615,7 +1711,7 @@ def git_commit_node(state: AgentState) -> dict:
     # Pre-commit drift and tamper verification:
     # Ensure working tree diff still matches the approved patch_hash
     if git_diff.patch_hash:
-        is_valid, drift_err = GitWorkspaceManager.verify_workspace_drift(
+        is_valid, _drift_err = GitWorkspaceManager.verify_workspace_drift(
             repo_path=str(project_path),
             expected_diff=git_diff.unified_diff,
             expected_hash=git_diff.patch_hash,
@@ -1645,17 +1741,18 @@ def git_commit_node(state: AgentState) -> dict:
     )
 
     status_val = "COMMITTED" if success else "COMMIT_FAILED"
-    run_id = state.get("run_id")
-    if run_id:
-        telemetry_collector.record_event(
-            run_id=run_id,
-            organization_id=state.get("organization_id", "default-org"),
-            event_type=TelemetryEventType.COMMIT_COMPLETED,
-            metadata={"status": status_val, "branch": git_diff.branch_name},
-        )
+    tel_updates = _record_node_telemetry(
+        state=state,
+        node_name="git_commit",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        llm_calls=[],
+        event_type=TelemetryEventType.COMMIT_COMPLETED,
+        metadata={"status": status_val, "branch": git_diff.branch_name},
+    )
 
     return {
         "approval_status": status_val,
+        **tel_updates,
     }
 
 

@@ -1,10 +1,37 @@
 """
 Shared pytest fixtures.
 """
+import hashlib
 import os
+from pathlib import Path
+import shutil
 import subprocess
+import sys
+import tempfile
+import warnings
 
 import pytest
+
+# Pre-collection session isolation: guarantees import-time singletons
+# do not touch workspace/*.db
+_SESSION_DB_DIR = tempfile.mkdtemp(prefix="agy_pytest_session_dbs_")
+os.environ["CHECKPOINT_DB_PATH"] = os.path.join(_SESSION_DB_DIR, "session_checkpoints.db")
+os.environ["TELEMETRY_DB_PATH"] = os.path.join(_SESSION_DB_DIR, "session_telemetry.db")
+os.environ["REPOSITORIES_DB_PATH"] = os.path.join(_SESSION_DB_DIR, "session_repositories.db")
+os.environ["IDEMPOTENCY_DB_PATH"] = os.path.join(_SESSION_DB_DIR, "session_idempotency.db")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Explicitly cleans up session temporary directory, reporting cleanup failure without crashing."""
+    if os.path.exists(_SESSION_DB_DIR):
+        try:
+            shutil.rmtree(_SESSION_DB_DIR)
+        except Exception as exc:
+            warnings.warn(
+                f"[Test Isolation] Warning: Could not remove temporary session directory {_SESSION_DB_DIR}: {exc}. "
+                "Any open file handles will be cleaned up by the operating system.",
+                UserWarning,
+            )
 
 
 @pytest.fixture(autouse=True)
@@ -56,3 +83,91 @@ def fake_clone_creates_real_git_repo():
             )
         return True
     return _fake_clone
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE_DIR = REPO_ROOT / "workspace"
+
+
+def _hash_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(131072):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _snapshot_database_state() -> dict:
+    snapshot = {}
+    visited = set()
+    targets = [
+        (REPO_ROOT, "*.db*"),
+        (REPO_ROOT, "*.sqlite*"),
+        (WORKSPACE_DIR, "*.db*"),
+        (WORKSPACE_DIR, "**/*.db*"),
+        (WORKSPACE_DIR, "*.sqlite*"),
+        (WORKSPACE_DIR, "**/*.sqlite*"),
+    ]
+    for base_dir, pat in targets:
+        if not base_dir.exists():
+            continue
+        for p in base_dir.glob(pat):
+            parts = p.parts
+            if any(ignore in parts for ignore in (".venv", "node_modules", ".git")):
+                continue
+            resolved = p.resolve()
+            if p.is_file() and resolved not in visited:
+                visited.add(resolved)
+                st = p.stat()
+                snapshot[str(resolved)] = {
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                    "hash": _hash_file(p),
+                }
+    return snapshot
+
+
+def _verify_database_immutability(pre: dict, post: dict) -> None:
+    new_files = set(post.keys()) - set(pre.keys())
+    if new_files:
+        raise AssertionError(f"Workspace database immutability violated: unexpected new DB files created: {new_files}")
+    deleted = set(pre.keys()) - set(post.keys())
+    if deleted:
+        raise AssertionError(f"Workspace database immutability violated: DB files deleted: {deleted}")
+    for p, pre_meta in pre.items():
+        post_meta = post[p]
+        if pre_meta["size"] != post_meta["size"]:
+            raise AssertionError(f"Workspace database immutability violated: size change in {p} ({pre_meta['size']} -> {post_meta['size']})")
+        if pre_meta["mtime_ns"] != post_meta["mtime_ns"]:
+            raise AssertionError(f"Workspace database immutability violated: mtime change in {p} ({pre_meta['mtime_ns']} -> {post_meta['mtime_ns']})")
+        if pre_meta["hash"] != post_meta["hash"]:
+            raise AssertionError(f"Workspace database immutability violated: content hash mismatch in {p}")
+
+
+@pytest.fixture(autouse=True)
+def guard_workspace_database_immutability():
+    """
+    Guarantees that no test creates, deletes, or mutates any database,
+    WAL, or SHM file in the workspace directory or repository root.
+    """
+    pre_snapshot = _snapshot_database_state()
+    test_exc = None
+    try:
+        yield
+    except BaseException as exc:
+        test_exc = exc
+        raise
+    finally:
+        guard_error = None
+        try:
+            post_snapshot = _snapshot_database_state()
+            _verify_database_immutability(pre_snapshot, post_snapshot)
+        except AssertionError as ge:
+            guard_error = ge
+
+        if guard_error is not None:
+            if test_exc is not None:
+                raise guard_error from test_exc
+            else:
+                raise guard_error
+

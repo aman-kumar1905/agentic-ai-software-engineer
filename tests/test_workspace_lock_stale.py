@@ -1,4 +1,4 @@
-﻿"""
+"""
 Regression tests for Part 2: stale-lock detection in WorkspaceLockManager.
 
 Tests assert the three-condition safety invariant for _try_recover_stale_lock():
@@ -94,9 +94,35 @@ class TestReadLockFileMetadata:
         f.write_text("not-json{{{", encoding="utf-8")
         assert _read_lock_file_metadata(f) is None
 
-    def test_returns_none_for_missing_file(self, tmp_path):
-        f = tmp_path / "nonexistent.lock"
-        assert _read_lock_file_metadata(f) is None
+    def test_reads_json_with_trailing_garbage_from_untruncated_write(self, tmp_path):
+        f = tmp_path / "corrupted_trailing.lock"
+        # Simulate un-truncated write: valid JSON followed by trailing garbage like `"}` or `}}`
+        f.write_text('{"run_id": "run-abc", "owner_pid": 1234}"}', encoding="utf-8")
+        result = _read_lock_file_metadata(f)
+        assert result is not None
+        assert result["run_id"] == "run-abc"
+        assert result["owner_pid"] == 1234
+
+    def test_write_truncates_file_on_shorter_json(self, tmp_path):
+        manager = _make_lock_manager(tmp_path)
+        key = manager.get_resource_key("default-org", "test-res")
+        lock_file = manager._get_lock_file_path(key)
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        # Pre-populate lock file with a long JSON string
+        long_data = {"organization_id": "default-org", "resource_id": "test-res", "run_id": "run_long_identifier_1234567890", "owner_pid": 99999, "extra_field": "a" * 100}
+        lock_file.write_text(json.dumps(long_data), encoding="utf-8")
+        initial_len = len(lock_file.read_bytes())
+
+        # Now acquire lock which writes shorter metadata
+        assert manager.acquire_lock("default-org", "test-res", "run_short", timeout=2.0)
+        manager.release_lock("default-org", "test-res", "run_short")
+
+        # File content must be valid JSON with NO trailing garbage and shorter than initial
+        content = lock_file.read_text(encoding="utf-8")
+        parsed = json.loads(content)
+        assert parsed["run_id"] == "run_short"
+        assert len(content.encode("utf-8")) < initial_len
+
 
 
 # ---------------------------------------------------------------------------

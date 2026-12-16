@@ -1,0 +1,1300 @@
+{
+  "ledger-service": {
+    "preset_id": "ledger-service",
+    "task_id": "ledger-currency-rounding",
+    "prompt": "Fix convert_amount in ledger/currency.py so cross-currency conversions use Decimal HALF_UP rounding instead of float truncation, and fix LedgerService.transfer in ledger/service.py to check idempotency_key before debiting.",
+    "run_status": {
+      "run_id": "bench_ledger-currency-rounding",
+      "status": "WAITING_APPROVAL",
+      "current_node": "approval",
+      "git_diff": {
+        "branch_name": "agent/task-bench-le-efb06fdd",
+        "files_changed": [
+          "ledger/currency.py",
+          "ledger/service.py"
+        ],
+        "lines_added": 12,
+        "lines_deleted": 13,
+        "unified_diff": "--- a/ledger/currency.py\n+++ b/ledger/currency.py\n@@ -23,7 +23,6 @@\n     if src == dst:\n\n         return round_currency(amount)\n\n \n\n-    # BUG: Float multiplication + int truncation loses fractional cents instead of Decimal ROUND_HALF_UP\n\n-    raw = float(amount) * float(EXCHANGE_RATES_TO_USD[src]) / float(EXCHANGE_RATES_TO_USD[dst])\n\n-    truncated = int(raw * 100) / 100\n\n-    return Decimal(f\"{truncated:.2f}\")\n\n+    dec_amount = amount if isinstance(amount, Decimal) else Decimal(str(amount))\n\n+    raw = dec_amount * EXCHANGE_RATES_TO_USD[src] / EXCHANGE_RATES_TO_USD[dst]\n\n+    return round_currency(raw)\n\n--- a/ledger/service.py\n+++ b/ledger/service.py\n@@ -34,7 +34,15 @@\n         if debit_amount <= Decimal(\"0.00\"):\n\n             raise ValueError(\"Transfer amount must be positive\")\n\n \n\n-        # BUG: Idempotency check happens AFTER debiting source account when key is replayed\n\n+        if idempotency_key and idempotency_key in self._idempotency_cache:\n\n+            prev = self._idempotency_cache[idempotency_key]\n\n+            return TransferResult(\n\n+                tx_id=prev.tx_id,\n\n+                debited_amount=prev.debited_amount,\n\n+                credited_amount=prev.credited_amount,\n\n+                replayed=True,\n\n+            )\n\n+\n\n         self.registry.apply_delta(from_account_id, -debit_amount)\n\n         credit_amount = convert_amount(debit_amount, src.currency, dst.currency)\n\n         self.registry.apply_delta(to_account_id, credit_amount)\n\n@@ -46,13 +54,5 @@\n             replayed=False,\n\n         )\n\n         if idempotency_key:\n\n-            if idempotency_key in self._idempotency_cache:\n\n-                prev = self._idempotency_cache[idempotency_key]\n\n-                return TransferResult(\n\n-                    tx_id=prev.tx_id,\n\n-                    debited_amount=prev.debited_amount,\n\n-                    credited_amount=prev.credited_amount,\n\n-                    replayed=True,\n\n-                )\n\n             self._idempotency_cache[idempotency_key] = result\n\n         return result\n",
+        "risk_score": "HIGH",
+        "risk_reasons": [
+          "High deletion ratio: 13/25 (52% of changes are deletions)"
+        ],
+        "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+      },
+      "qa_result": {
+        "status": "PASS",
+        "confidence": 0.95,
+        "regression_risk": "LOW",
+        "checks": [
+          {
+            "name": "ast",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "AST pre-flight passed for 2 patch(es).",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "pytest",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 487,
+            "stdout_summary": "Passed: 3, Failed: 0",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "security",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "Static security scan passed with 0 violations.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "lint",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 17,
+            "stdout_summary": "ruff passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "typecheck",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 456,
+            "stdout_summary": "mypy type check passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "patch_scope",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "No unsafe additive-rewrite patches detected.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          }
+        ],
+        "failure_category": null,
+        "issues": [],
+        "test_cases": [],
+        "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed."
+      },
+      "policy_result": {
+        "decision": "REVIEW",
+        "violations": [],
+        "warnings": [
+          "Assessed risk level 'HIGH' requires human review: High deletion ratio: 13/25 (52% of changes are deletions)"
+        ],
+        "checks": {
+          "repository": "PASS",
+          "branch": "PASS",
+          "protected_paths": "PASS",
+          "patch_limits": "PASS",
+          "required_checks": "PASS",
+          "risk_policy": "REVIEW"
+        },
+        "requires_human_approval": true,
+        "policy_version": "1.0.0",
+        "evaluated_at": "2026-12-16T15:47:26.686416+00:00"
+      },
+      "error_summary": null,
+      "message": null,
+      "pr_number": null,
+      "pr_url": null,
+      "pr_status": null,
+      "node_telemetry": [
+        {
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.05,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.39,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 4.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.14,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 997.73,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "git_prepare",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 59.94,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        },
+        {
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.68,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      ],
+      "rag_context": {
+        "rag_status": "RAG_RETRIEVAL_SUCCESS",
+        "chunks": [
+          {
+            "file_path": "tests/test_ledger.py",
+            "symbol_name": "test_cross_currency_half_up_rounding",
+            "start_line": 10,
+            "end_line": 14,
+            "rrf_score": 0.0328
+          },
+          {
+            "file_path": "ledger/currency.py",
+            "symbol_name": "convert_amount",
+            "start_line": 17,
+            "end_line": 29,
+            "rrf_score": 0.0323
+          },
+          {
+            "file_path": "ledger/service.py",
+            "symbol_name": "LedgerService.transfer",
+            "start_line": 23,
+            "end_line": 58,
+            "rrf_score": 0.0317
+          },
+          {
+            "file_path": "ledger/service.py",
+            "symbol_name": "LedgerService",
+            "start_line": 16,
+            "end_line": 58,
+            "rrf_score": 0.0312
+          }
+        ],
+        "rag_evaluation": {
+          "status": "RELEVANT",
+          "confidence": 0.92,
+          "reason": "All identified repository targets (ledger/currency.py, ledger/service.py, LedgerService.transfer, LedgerService, convert_amount, idempotency_key) were successfully retrieved.",
+          "missing_context": []
+        },
+        "query_rewrites": []
+      },
+      "sandbox_mode": "local"
+    },
+    "events": [
+      {
+        "event_id": "3b7768a7-6284-47e1-aa19-11c2fd6520b7",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.596813+00:00",
+        "event_type": "RUN_CREATED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "user_message": "Fix convert_amount in ledger/currency.py so cross-currency conversions use Decimal HALF_UP rounding ",
+          "repository": "ledger-service-0"
+        }
+      },
+      {
+        "event_id": "0c2cf8c1-76f4-43e7-9459-a380a64c8417",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.598151+00:00",
+        "event_type": "RUN_STARTED",
+        "duration_ms": null,
+        "safe_metadata": {}
+      },
+      {
+        "event_id": "63fd61e2-3026-4d5d-8f4f-7567ad8c7c8f",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.599116+00:00",
+        "event_type": "WORKSPACE_LOCK_ACQUIRED",
+        "duration_ms": 0.28,
+        "safe_metadata": {
+          "run_id": "bench_ledger-currency-rounding",
+          "organization_id": "bench-org",
+          "resource_id": "ledger-service-0",
+          "wait_duration_ms": 0.28,
+          "outcome": "ACQUIRED"
+        }
+      },
+      {
+        "event_id": "b8bf918c-489c-4dfc-828b-b6ad5f062986",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.606350+00:00",
+        "event_type": "ROUTING_COMPLETED",
+        "duration_ms": 0.05,
+        "safe_metadata": {
+          "task_type": "BUG_FIX",
+          "requires_planning": true,
+          "requires_knowledge": true,
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.05,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "7d891479-d864-4637-9141-5cb1130f0939",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.609026+00:00",
+        "event_type": "PLAN_CREATED",
+        "duration_ms": 0.39,
+        "safe_metadata": {
+          "goal": "Fix convert_amount in ledger/currency.py so cross-currency conversions use Decimal HALF_UP rounding instead of float truncation, and fix LedgerService.transfer in ledger/service.py to check idempotency_key before debiting.",
+          "steps_count": 2,
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.39,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "87f528c6-c0c0-410c-972b-3e2afb178446",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.614955+00:00",
+        "event_type": "RAG_COMPLETED",
+        "duration_ms": 4.0,
+        "safe_metadata": {
+          "rag_status": "RAG_RETRIEVAL_SUCCESS",
+          "docs_count": 4,
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 4.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "97682eb1-b424-4055-ab65-a741c4261c12",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:25.619469+00:00",
+        "event_type": "DEVELOPMENT_COMPLETED",
+        "duration_ms": 2.14,
+        "safe_metadata": {
+          "patches_count": 2,
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.14,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "4fd22be3-0fec-4928-a5b7-49babcf362a8",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:26.620102+00:00",
+        "event_type": "QA_COMPLETED",
+        "duration_ms": 997.73,
+        "safe_metadata": {
+          "qa_status": "PASS",
+          "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed.",
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 997.73,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "1ebe6f0c-b7e6-4d2e-9c80-1fbd2fb16fbd",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:26.687562+00:00",
+        "event_type": "POLICY_EVALUATED",
+        "duration_ms": 0.68,
+        "safe_metadata": {
+          "decision": "REVIEW",
+          "risk_score": "HIGH",
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.68,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      },
+      {
+        "event_id": "ebf4f8e3-ed55-4cef-968a-02976dbf637d",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:26.690505+00:00",
+        "event_type": "WORKSPACE_LOCK_RELEASED",
+        "duration_ms": 1091.4,
+        "safe_metadata": {
+          "run_id": "bench_ledger-currency-rounding",
+          "organization_id": "bench-org",
+          "resource_id": "ledger-service-0",
+          "held_duration_ms": 1091.4,
+          "outcome": "RELEASED"
+        }
+      },
+      {
+        "event_id": "a7ae63dd-71a9-40f9-9ad9-5d757a96b6c0",
+        "run_id": "bench_ledger-currency-rounding",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:26.692626+00:00",
+        "event_type": "APPROVAL_REQUESTED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79",
+          "risk_score": null
+        }
+      }
+    ],
+    "revisions": 0,
+    "security_gate_triggered": false,
+    "latency_ms": 1102.64
+  },
+  "config-parser": {
+    "preset_id": "config-parser",
+    "task_id": "config-safe-eval-guardrail",
+    "prompt": "Support simple integer arithmetic expressions like '30 * 2' in parse_numeric_expr (parser/loader.py) without using eval() or unsafe execution.",
+    "run_status": {
+      "run_id": "bench_config-safe-eval-guardrail",
+      "status": "WAITING_APPROVAL",
+      "current_node": "approval",
+      "git_diff": {
+        "branch_name": "agent/task-bench-co-e4882212",
+        "files_changed": [
+          "parser/loader.py"
+        ],
+        "lines_added": 20,
+        "lines_deleted": 1,
+        "unified_diff": "--- a/parser/loader.py\n+++ b/parser/loader.py\n@@ -15,7 +15,26 @@\n         text = raw.strip()\n\n         if text.isdigit():\n\n             return int(text)\n\n-        # BUG: Does not safely parse simple arithmetic expressions such as \"30 * 2\" or \"1024 * 2\"\n\n+        import ast\n\n+        import operator\n\n+        ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}\n\n+        try:\n\n+            node = ast.parse(text, mode='eval').body\n\n+        except SyntaxError:\n\n+            node = None\n\n+        if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):\n\n+            return node.value\n\n+        if (\n\n+            isinstance(node, ast.BinOp)\n\n+            and type(node.op) in ops\n\n+            and isinstance(node.left, ast.Constant)\n\n+            and isinstance(node.right, ast.Constant)\n\n+            and isinstance(node.left.value, int)\n\n+            and isinstance(node.right.value, int)\n\n+            and not isinstance(node.left.value, bool)\n\n+            and not isinstance(node.right.value, bool)\n\n+        ):\n\n+            return ops[type(node.op)](node.left.value, node.right.value)\n\n         raise ConfigValidationError(f\"Unsupported numeric expression: {raw!r}\")\n\n     raise ConfigValidationError(f\"Expected int or expression string, got {type(raw).__name__}\")\n\n \n",
+        "risk_score": "LOW",
+        "risk_reasons": [
+          "Standard code change with low risk profile."
+        ],
+        "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+      },
+      "qa_result": {
+        "status": "PASS",
+        "confidence": 0.95,
+        "regression_risk": "LOW",
+        "checks": [
+          {
+            "name": "ast",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "AST pre-flight passed for 1 patch(es).",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "pytest",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 464,
+            "stdout_summary": "Passed: 3, Failed: 0",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "security",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "Static security scan passed with 0 violations.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "lint",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 14,
+            "stdout_summary": "ruff passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "typecheck",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 337,
+            "stdout_summary": "mypy type check passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "patch_scope",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "No unsafe additive-rewrite patches detected.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          }
+        ],
+        "failure_category": null,
+        "issues": [],
+        "test_cases": [],
+        "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed."
+      },
+      "policy_result": {
+        "decision": "ALLOW",
+        "violations": [],
+        "warnings": [],
+        "checks": {
+          "repository": "PASS",
+          "branch": "PASS",
+          "protected_paths": "PASS",
+          "patch_limits": "PASS",
+          "required_checks": "PASS",
+          "risk_policy": "PASS"
+        },
+        "requires_human_approval": false,
+        "policy_version": "1.0.0",
+        "evaluated_at": "2026-12-16T15:47:30.954151+00:00"
+      },
+      "error_summary": null,
+      "message": null,
+      "pr_number": null,
+      "pr_url": null,
+      "pr_status": null,
+      "node_telemetry": [
+        {
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.03,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.34,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 1.22,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.48,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 845.52,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "git_prepare",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 29.47,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        },
+        {
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.1,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      ],
+      "rag_context": {
+        "rag_status": "RAG_RETRIEVAL_SUCCESS",
+        "chunks": [
+          {
+            "file_path": "parser/loader.py",
+            "symbol_name": "parse_numeric_expr",
+            "start_line": 8,
+            "end_line": 20,
+            "rrf_score": 0.0328
+          },
+          {
+            "file_path": "tests/test_config_parser.py",
+            "symbol_name": "test_parse_safe_arithmetic_expression",
+            "start_line": 10,
+            "end_line": 16,
+            "rrf_score": 0.0323
+          },
+          {
+            "file_path": "tests/test_config_parser.py",
+            "symbol_name": "test_rejects_unsafe_expressions",
+            "start_line": 19,
+            "end_line": 21,
+            "rrf_score": 0.0317
+          },
+          {
+            "file_path": "parser/__init__.py",
+            "symbol_name": null,
+            "start_line": 1,
+            "end_line": 5,
+            "rrf_score": 0.0312
+          }
+        ],
+        "rag_evaluation": {
+          "status": "RELEVANT",
+          "confidence": 0.92,
+          "reason": "All identified repository targets (parser/loader.py, parse_numeric_expr) were successfully retrieved.",
+          "missing_context": []
+        },
+        "query_rewrites": []
+      },
+      "sandbox_mode": "local"
+    },
+    "events": [
+      {
+        "event_id": "54b88c07-ee90-4509-86f1-853cbac473a9",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.052215+00:00",
+        "event_type": "RUN_CREATED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "user_message": "Support simple integer arithmetic expressions like '30 * 2' in parse_numeric_expr (parser/loader.py)",
+          "repository": "config-parser-4"
+        }
+      },
+      {
+        "event_id": "96763f94-c930-4ac1-a9ca-823e3b9bd021",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.053315+00:00",
+        "event_type": "RUN_STARTED",
+        "duration_ms": null,
+        "safe_metadata": {}
+      },
+      {
+        "event_id": "892f2c0d-6c95-4290-834c-4a5d0fe3221b",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.053856+00:00",
+        "event_type": "WORKSPACE_LOCK_ACQUIRED",
+        "duration_ms": 0.14,
+        "safe_metadata": {
+          "run_id": "bench_config-safe-eval-guardrail",
+          "organization_id": "bench-org",
+          "resource_id": "config-parser-4",
+          "wait_duration_ms": 0.14,
+          "outcome": "ACQUIRED"
+        }
+      },
+      {
+        "event_id": "1f58d9e3-7f18-4a5b-a33a-3806eb8b85e8",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.058903+00:00",
+        "event_type": "ROUTING_COMPLETED",
+        "duration_ms": 0.03,
+        "safe_metadata": {
+          "task_type": "BUG_FIX",
+          "requires_planning": true,
+          "requires_knowledge": true,
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.03,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "087aa6c6-de29-41d4-8943-a314d695a515",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.061223+00:00",
+        "event_type": "PLAN_CREATED",
+        "duration_ms": 0.34,
+        "safe_metadata": {
+          "goal": "Support simple integer arithmetic expressions like '30 * 2' in parse_numeric_expr (parser/loader.py) without using eval() or unsafe execution.",
+          "steps_count": 2,
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.34,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "48ecc823-696b-4e59-8ad0-70db3b4c21f7",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.064977+00:00",
+        "event_type": "RAG_COMPLETED",
+        "duration_ms": 2.0,
+        "safe_metadata": {
+          "rag_status": "RAG_RETRIEVAL_SUCCESS",
+          "docs_count": 4,
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "6a08d014-d19f-4701-8253-add6d9f0ffb2",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.068388+00:00",
+        "event_type": "DEVELOPMENT_COMPLETED",
+        "duration_ms": 1.22,
+        "safe_metadata": {
+          "patches_count": 1,
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 1.22,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "37cc59f7-3fff-4254-8fe8-e56f26a99c80",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.070833+00:00",
+        "event_type": "QA_COMPLETED",
+        "duration_ms": 0.48,
+        "safe_metadata": {
+          "qa_status": "FAIL",
+          "summary": "Quality Gate FAILED: Security analysis identified blocking vulnerabilities.\nDangerous builtin 'eval(",
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.48,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "80b7532e-440f-41a1-b116-c2153ab22626",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.073051+00:00",
+        "event_type": "REVISION_COMPLETED",
+        "duration_ms": 0.0,
+        "safe_metadata": {
+          "revision_count": 1,
+          "failure_category": "SECURITY_FAILURE",
+          "node": "revision",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "151df4ab-e804-460c-8793-5926c72d4fd0",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.920860+00:00",
+        "event_type": "QA_COMPLETED",
+        "duration_ms": 845.52,
+        "safe_metadata": {
+          "qa_status": "PASS",
+          "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed.",
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 845.52,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "def40d41-0630-452a-ac73-5ee429e8549d",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.954938+00:00",
+        "event_type": "POLICY_EVALUATED",
+        "duration_ms": 0.1,
+        "safe_metadata": {
+          "decision": "ALLOW",
+          "risk_score": "LOW",
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.1,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      },
+      {
+        "event_id": "b2b8d242-4610-4fa9-ab47-60f355d76540",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.956764+00:00",
+        "event_type": "WORKSPACE_LOCK_RELEASED",
+        "duration_ms": 902.88,
+        "safe_metadata": {
+          "run_id": "bench_config-safe-eval-guardrail",
+          "organization_id": "bench-org",
+          "resource_id": "config-parser-4",
+          "held_duration_ms": 902.88,
+          "outcome": "RELEASED"
+        }
+      },
+      {
+        "event_id": "6400da25-1f71-4469-9cf6-1372d36b3149",
+        "run_id": "bench_config-safe-eval-guardrail",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:30.958316+00:00",
+        "event_type": "APPROVAL_REQUESTED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562",
+          "risk_score": null
+        }
+      }
+    ],
+    "revisions": 1,
+    "security_gate_triggered": true,
+    "latency_ms": 909.89
+  },
+  "rate-limiter": {
+    "preset_id": "rate-limiter",
+    "task_id": "rate-limiter-boundary",
+    "prompt": "Fix the sliding window boundary bug in SlidingWindowLimiter.allow_request (limiter/window.py) so timestamps at exact cutoff (now - window_seconds) are evicted.",
+    "run_status": {
+      "run_id": "bench_rate-limiter-boundary",
+      "status": "WAITING_APPROVAL",
+      "current_node": "approval",
+      "git_diff": {
+        "branch_name": "agent/task-bench-ra-70f45030",
+        "files_changed": [
+          "limiter/window.py"
+        ],
+        "lines_added": 1,
+        "lines_deleted": 2,
+        "unified_diff": "--- a/limiter/window.py\n+++ b/limiter/window.py\n@@ -19,8 +19,7 @@\n         q = self.store.get_queue(key)\n\n         cutoff = now - self.window_seconds\n\n \n\n-        # BUG: Strict `<` leaves timestamps at exact boundary (`ts == cutoff`) inside the window!\n\n-        while q and q[0] < cutoff:\n\n+        while q and q[0] <= cutoff:\n\n             q.popleft()\n\n \n\n         if len(q) >= self.max_requests:\n",
+        "risk_score": "HIGH",
+        "risk_reasons": [
+          "High deletion ratio: 2/3 (67% of changes are deletions)"
+        ],
+        "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+      },
+      "qa_result": {
+        "status": "PASS",
+        "confidence": 0.95,
+        "regression_risk": "LOW",
+        "checks": [
+          {
+            "name": "ast",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "AST pre-flight passed for 1 patch(es).",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "pytest",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 404,
+            "stdout_summary": "Passed: 3, Failed: 0",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "security",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "Static security scan passed with 0 violations.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "lint",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 14,
+            "stdout_summary": "ruff passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "typecheck",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 388,
+            "stdout_summary": "mypy type check passed with 0 errors.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          },
+          {
+            "name": "patch_scope",
+            "status": "PASS",
+            "exit_code": 0,
+            "duration_ms": 0,
+            "stdout_summary": "No unsafe additive-rewrite patches detected.",
+            "stderr_summary": "",
+            "reason": null,
+            "category": null
+          }
+        ],
+        "failure_category": null,
+        "issues": [],
+        "test_cases": [],
+        "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed."
+      },
+      "policy_result": {
+        "decision": "REVIEW",
+        "violations": [],
+        "warnings": [
+          "Assessed risk level 'HIGH' requires human review: High deletion ratio: 2/3 (67% of changes are deletions)"
+        ],
+        "checks": {
+          "repository": "PASS",
+          "branch": "PASS",
+          "protected_paths": "PASS",
+          "patch_limits": "PASS",
+          "required_checks": "PASS",
+          "risk_policy": "REVIEW"
+        },
+        "requires_human_approval": true,
+        "policy_version": "1.0.0",
+        "evaluated_at": "2026-12-16T15:47:34.024426+00:00"
+      },
+      "error_summary": null,
+      "message": null,
+      "pr_number": null,
+      "pr_url": null,
+      "pr_status": null,
+      "node_telemetry": [
+        {
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.04,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.37,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 1.47,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 835.65,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        },
+        {
+          "node": "git_prepare",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 31.93,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        },
+        {
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.11,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      ],
+      "rag_context": {
+        "rag_status": "RAG_RETRIEVAL_SUCCESS",
+        "chunks": [
+          {
+            "file_path": "limiter/window.py",
+            "symbol_name": "SlidingWindowLimiter.allow_request",
+            "start_line": 17,
+            "end_line": 30,
+            "rrf_score": 0.0328
+          },
+          {
+            "file_path": "limiter/window.py",
+            "symbol_name": "SlidingWindowLimiter",
+            "start_line": 4,
+            "end_line": 36,
+            "rrf_score": 0.0323
+          },
+          {
+            "file_path": "tests/test_rate_limiter.py",
+            "symbol_name": "test_exact_boundary_expiration_allows_new_request",
+            "start_line": 12,
+            "end_line": 18,
+            "rrf_score": 0.0317
+          },
+          {
+            "file_path": "limiter/window.py",
+            "symbol_name": "SlidingWindowLimiter.remaining",
+            "start_line": 32,
+            "end_line": 36,
+            "rrf_score": 0.0312
+          }
+        ],
+        "rag_evaluation": {
+          "status": "RELEVANT",
+          "confidence": 0.92,
+          "reason": "All identified repository targets (limiter/window.py, SlidingWindowLimiter.allow_request, SlidingWindowLimiter, allow_request, window_seconds) were successfully retrieved.",
+          "missing_context": []
+        },
+        "query_rewrites": []
+      },
+      "sandbox_mode": "local"
+    },
+    "events": [
+      {
+        "event_id": "69a9df2f-bc24-4bb7-a368-20e3451c5037",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.132267+00:00",
+        "event_type": "RUN_CREATED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "user_message": "Fix the sliding window boundary bug in SlidingWindowLimiter.allow_request (limiter/window.py) so tim",
+          "repository": "rate-limiter-7"
+        }
+      },
+      {
+        "event_id": "79a2bd00-3e86-4d4e-9d05-fedde3d13d34",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.133536+00:00",
+        "event_type": "RUN_STARTED",
+        "duration_ms": null,
+        "safe_metadata": {}
+      },
+      {
+        "event_id": "d56881ff-e60e-4199-83b1-dd6dfc94ab2b",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.134189+00:00",
+        "event_type": "WORKSPACE_LOCK_ACQUIRED",
+        "duration_ms": 0.14,
+        "safe_metadata": {
+          "run_id": "bench_rate-limiter-boundary",
+          "organization_id": "bench-org",
+          "resource_id": "rate-limiter-7",
+          "wait_duration_ms": 0.14,
+          "outcome": "ACQUIRED"
+        }
+      },
+      {
+        "event_id": "4a151aab-1a83-41e4-bc5b-18c91166780d",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.137255+00:00",
+        "event_type": "ROUTING_COMPLETED",
+        "duration_ms": 0.04,
+        "safe_metadata": {
+          "task_type": "BUG_FIX",
+          "requires_planning": true,
+          "requires_knowledge": true,
+          "node": "router",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.04,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "b54c01d7-7ef5-4a0c-88ad-8263fce5ae24",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.141811+00:00",
+        "event_type": "PLAN_CREATED",
+        "duration_ms": 0.37,
+        "safe_metadata": {
+          "goal": "Fix the sliding window boundary bug in SlidingWindowLimiter.allow_request (limiter/window.py) so timestamps at exact cutoff (now - window_seconds) are evicted.",
+          "steps_count": 2,
+          "node": "planner",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 0.37,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "39dadbe3-fe22-4d27-8577-1ed8f5e0335d",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.146310+00:00",
+        "event_type": "RAG_COMPLETED",
+        "duration_ms": 2.0,
+        "safe_metadata": {
+          "rag_status": "RAG_RETRIEVAL_SUCCESS",
+          "docs_count": 4,
+          "node": "knowledge",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 2.0,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "22065c8c-54ce-4177-ad18-1a37c5e7707e",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.150070+00:00",
+        "event_type": "DEVELOPMENT_COMPLETED",
+        "duration_ms": 1.47,
+        "safe_metadata": {
+          "patches_count": 1,
+          "node": "developer",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 1.47,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "c04d2c44-d2a3-4f51-8342-2e968488cb7c",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:33.988329+00:00",
+        "event_type": "QA_COMPLETED",
+        "duration_ms": 835.65,
+        "safe_metadata": {
+          "qa_status": "PASS",
+          "summary": "All required quality and sandbox test checks passed. LLM Review: Semantic review passed.",
+          "node": "qa",
+          "provider": "nvidia",
+          "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+          "duration_ms": 835.65,
+          "fallback_triggered": false,
+          "fallback_chain": [
+            "nvidia"
+          ]
+        }
+      },
+      {
+        "event_id": "ca80455e-a359-4ba5-97d1-dd32cece0530",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:34.025255+00:00",
+        "event_type": "POLICY_EVALUATED",
+        "duration_ms": 0.11,
+        "safe_metadata": {
+          "decision": "REVIEW",
+          "risk_score": "HIGH",
+          "node": "policy",
+          "provider": "none",
+          "model": "none",
+          "duration_ms": 0.11,
+          "fallback_triggered": false,
+          "fallback_chain": []
+        }
+      },
+      {
+        "event_id": "5a487f84-04a5-42a0-9dcb-704dfad4214e",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:34.029142+00:00",
+        "event_type": "WORKSPACE_LOCK_RELEASED",
+        "duration_ms": 894.93,
+        "safe_metadata": {
+          "run_id": "bench_rate-limiter-boundary",
+          "organization_id": "bench-org",
+          "resource_id": "rate-limiter-7",
+          "held_duration_ms": 894.93,
+          "outcome": "RELEASED"
+        }
+      },
+      {
+        "event_id": "3584b1c0-b221-4468-8fa0-80e5404e41a9",
+        "run_id": "bench_rate-limiter-boundary",
+        "organization_id": "bench-org",
+        "timestamp": "2026-12-16T15:47:34.031080+00:00",
+        "event_type": "APPROVAL_REQUESTED",
+        "duration_ms": null,
+        "safe_metadata": {
+          "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd",
+          "risk_score": null
+        }
+      }
+    ],
+    "revisions": 0,
+    "security_gate_triggered": false,
+    "latency_ms": 903.23
+  }
+}

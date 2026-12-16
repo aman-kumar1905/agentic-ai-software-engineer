@@ -2,9 +2,63 @@ import os
 import re
 import sys
 import time
+import signal
 import subprocess
-from typing import Callable, List, Tuple, Optional
+import threading
+from pathlib import Path
+from typing import Callable, List, NamedTuple, Tuple, Optional
 from backend.sandbox.models import TestExecutionResult
+
+DEMO_REPOS_ROOT = (Path(__file__).resolve().parent.parent.parent / "demo_repos").resolve()
+_AUTHORIZED_DEMO_LOCK = threading.Lock()
+_AUTHORIZED_DEMO_WORKSPACES: set[str] = set()
+
+
+def is_demo_sandbox_enabled() -> bool:
+    """Returns True when DEMO_SANDBOX_MODE is explicitly enabled."""
+    return os.getenv("DEMO_SANDBOX_MODE", "").strip().lower() in ("true", "1", "yes")
+
+
+def authorize_demo_workspace(workspace_path: str) -> None:
+    """Registers an ephemeral or demo workspace provisioned strictly from demo_repos/."""
+    resolved = str(Path(workspace_path).resolve(strict=False))
+    with _AUTHORIZED_DEMO_LOCK:
+        _AUTHORIZED_DEMO_WORKSPACES.add(resolved)
+
+
+def revoke_demo_workspace(workspace_path: str) -> None:
+    resolved = str(Path(workspace_path).resolve(strict=False))
+    with _AUTHORIZED_DEMO_LOCK:
+        _AUTHORIZED_DEMO_WORKSPACES.discard(resolved)
+
+
+def is_path_inside_demo_repos(path: Optional[str]) -> bool:
+    """Strict containment check: True only if path resolves inside a preset dir under demo_repos/."""
+    if not path or not isinstance(path, str):
+        return False
+    try:
+        resolved = Path(path).resolve(strict=False)
+        return resolved != DEMO_REPOS_ROOT and DEMO_REPOS_ROOT in resolved.parents
+    except Exception:
+        return False
+
+
+def is_authorized_demo_workspace(path: Optional[str]) -> bool:
+    """Returns True if path is strictly inside demo_repos/ OR was provisioned from demo_repos/."""
+    if not path or not isinstance(path, str):
+        return False
+    if is_path_inside_demo_repos(path):
+        return True
+    try:
+        resolved = Path(path).resolve(strict=False)
+        with _AUTHORIZED_DEMO_LOCK:
+            for auth_root in _AUTHORIZED_DEMO_WORKSPACES:
+                auth_p = Path(auth_root)
+                if resolved == auth_p or auth_p in resolved.parents:
+                    return True
+    except Exception:
+        return False
+    return False
 
 # How often to poll the subprocess for completion, and how it notices a
 # cancellation or timeout without blocking indefinitely on communicate().
@@ -13,18 +67,20 @@ _POLL_INTERVAL_SECONDS = 0.2
 # for pytest/python to flush and exit cleanly, short enough to never hang
 # a cancellation or timeout indefinitely.
 _TERMINATE_GRACE_SECONDS = 5.0
+_SIGTERM = getattr(signal, "SIGTERM", 15)
+_SIGKILL = getattr(signal, "SIGKILL", 9)
 
 
 def validate_command(cmd: List[str]):
     """
     Validates a command against the security allowlist.
-    Only allows pytest, python -m pytest, ruff, and flake8.
+    Only allows pytest, python -m pytest, ruff, flake8, and mypy.
     """
     if not cmd:
         raise PermissionError("Empty command is not allowed.")
 
     executable = cmd[0]
-    if executable not in ["pytest", "python", "ruff", "flake8"]:
+    if executable not in ["pytest", "python", "ruff", "flake8", "mypy"]:
         raise PermissionError(f"Command executable '{executable}' is not allowed.")
 
     if executable == "python":
@@ -36,12 +92,27 @@ def validate_command(cmd: List[str]):
             idx = cmd.index("-m")
             if idx + 1 < len(cmd):
                 module = cmd[idx + 1]
-                if module not in ["pytest", "ruff", "flake8"]:
+                if module not in ["pytest", "ruff", "flake8", "mypy"]:
                     raise PermissionError(
                         f"Python module '{module}' is not allowed to be executed."
                     )
             else:
                 raise PermissionError("Invalid python -m command syntax.")
+
+    if executable == "mypy":
+        ALLOWED_MYPY_FLAGS = {
+            "--ignore-missing-imports",
+            "--follow-imports=silent",
+            "--follow-imports=skip",
+            "--strict",
+            "--no-error-summary",
+            "--show-error-codes",
+            "-v",
+            "-q",
+        }
+        for arg in cmd[1:]:
+            if arg.startswith("-") and arg not in ALLOWED_MYPY_FLAGS:
+                raise PermissionError(f"Mypy flag '{arg}' is not allowed.")
 
 
 import contextlib
@@ -109,6 +180,157 @@ def get_sandbox_env(allow_network: bool = False) -> dict:
     return env
 
 
+class SandboxCapability(NamedTuple):
+    """Result of check_sandbox_capability(): whether a trustworthy execution
+    boundary is available, which backend that verdict is about, and why."""
+    available: bool
+    backend: str
+    reason: str
+
+
+def get_active_sandbox_mode() -> str:
+    """Returns the effective sandbox execution mode (docker_remote, demo_local, local, etc.)."""
+    cap = check_sandbox_capability()
+    return cap.backend
+
+
+def check_sandbox_capability(target_workspace: Optional[str] = None) -> SandboxCapability:
+    """
+    Determines whether a trustworthy execution boundary is available for
+    running untrusted, LLM-generated code, before SandboxRunner.run_command
+    is ever invoked.
+
+    This is a CONFIGURATION check, not proof of isolation. shell=False, the
+    command allowlist (validate_command), isolated_workspace()'s disposable
+    temp-dir copy, and get_sandbox_env()'s credential scrubbing are real,
+    useful hardening, but none of them are an OS/container execution
+    boundary - the code they run still executes as the same OS user as the
+    server, with no container, chroot, cgroup, seccomp filter, or network
+    namespace. The only backend this codebase actually implements today is
+    that bare local subprocess. SANDBOX_EXECUTION_BACKEND makes that fact an
+    explicit, inspectable configuration state instead of an implicit
+    default, and ties it to AUTH_MODE and ENVIRONMENT so a production
+    deployment can never silently end up running generated code unsandboxed.
+
+    Recognized SANDBOX_EXECUTION_BACKEND values (case-insensitive):
+    - unset / "" / "none": no backend explicitly configured. In production
+      (AUTH_MODE=production, ENVIRONMENT=production, or dev auth fallback disabled),
+      this fails closed. Outside production - the existing dev/test default -
+      it resolves to "local" so local development and the existing test suite
+      keep working without every fixture needing to opt in individually.
+    - "local": the existing bare-subprocess SandboxRunner path, explicitly.
+      Never available in production, regardless of this setting - only
+      running outside production mode makes it available.
+    - "docker_remote", "docker", "remote": remote execution service (sandbox_worker)
+      running hardened Docker containers. Requires SANDBOX_WORKER_URL and
+      SANDBOX_WORKER_AUTH_TOKEN (or WORKER_AUTH_TOKEN).
+    - anything else: names a backend this codebase does not implement yet
+      (e.g. "kubernetes", "microvm") - always fails closed rather than
+      silently falling through to "local".
+    """
+    from backend.security.auth import AuthMode
+    from backend.security.tenant import tenant_manager
+
+    auth_mode_env = os.getenv("AUTH_MODE", "").strip().lower()
+    env_name = os.getenv("ENVIRONMENT", "").strip().lower()
+
+    # Contradictory configuration detection: e.g. ENVIRONMENT=production with AUTH_MODE=development
+    if env_name == "production" and auth_mode_env == "development":
+        return SandboxCapability(
+            False,
+            "contradictory",
+            "CONTRADICTORY_CONFIG: ENVIRONMENT is 'production' but AUTH_MODE is 'development'; "
+            "refusing to execute under ambiguous security posture.",
+        )
+
+    is_production = (
+        auth_mode_env == "production"
+        or env_name == "production"
+        or tenant_manager.auth_mode == AuthMode.PRODUCTION
+        or not tenant_manager.dev_auth_fallback
+    )
+
+    backend_name = os.getenv("SANDBOX_EXECUTION_BACKEND", "").strip().lower()
+
+    if is_demo_sandbox_enabled() and backend_name in ("", "none", "local", "demo_local"):
+        if target_workspace is not None and not is_authorized_demo_workspace(target_workspace):
+            return SandboxCapability(
+                False,
+                "demo_local",
+                "DEMO_SANDBOX_FORBIDDEN_PATH: DEMO_SANDBOX_MODE strictly restricts execution "
+                "to bundled demo_repos/ workspaces; arbitrary paths or external clones are rejected.",
+            )
+        return SandboxCapability(
+            True,
+            "demo_local",
+            "Restricted demo sandbox enabled (execution strictly limited to bundled demo_repos/).",
+        )
+
+    if backend_name in ("", "none"):
+        if is_production:
+            return SandboxCapability(
+                False,
+                "none",
+                "SANDBOX_NOT_CONFIGURED: no SANDBOX_EXECUTION_BACKEND is configured for this "
+                "production deployment; refusing to execute generated code unsandboxed.",
+            )
+        backend_name = "local"
+
+    if backend_name == "local":
+        if is_production:
+            return SandboxCapability(
+                False,
+                "local",
+                "LOCAL_BACKEND_FORBIDDEN_IN_PRODUCTION: the local subprocess backend has no "
+                "OS-level isolation and is a development-only sandbox execution path; it must "
+                "never run in production.",
+            )
+        return SandboxCapability(
+            True,
+            "local",
+            "Development/test-only local subprocess execution explicitly enabled "
+            "(AUTH_MODE/ENVIRONMENT is not 'production').",
+        )
+
+    if backend_name in ("docker_remote", "docker", "remote"):
+        worker_url = os.getenv("SANDBOX_WORKER_URL", "").strip()
+        auth_token = (os.getenv("SANDBOX_WORKER_AUTH_TOKEN") or os.getenv("WORKER_AUTH_TOKEN", "")).strip()
+        if not worker_url:
+            return SandboxCapability(
+                False,
+                "docker_remote",
+                f"SANDBOX_WORKER_URL_MISSING: SANDBOX_EXECUTION_BACKEND is '{backend_name}' but "
+                "SANDBOX_WORKER_URL is not configured; refusing execution.",
+            )
+        tenant_secret = (os.getenv("SANDBOX_WORKER_TENANT_SIGNING_SECRET") or os.getenv("TENANT_SIGNING_SECRET", "")).strip()
+        if not auth_token:
+            return SandboxCapability(
+                False,
+                "docker_remote",
+                f"SANDBOX_WORKER_AUTH_TOKEN_MISSING: SANDBOX_EXECUTION_BACKEND is '{backend_name}' but "
+                "neither SANDBOX_WORKER_AUTH_TOKEN nor WORKER_AUTH_TOKEN is configured; refusing execution.",
+            )
+        if is_production and not tenant_secret:
+            return SandboxCapability(
+                False,
+                "docker_remote",
+                f"TENANT_SIGNING_SECRET_MISSING: SANDBOX_EXECUTION_BACKEND is '{backend_name}' in production "
+                "but neither SANDBOX_WORKER_TENANT_SIGNING_SECRET nor TENANT_SIGNING_SECRET is configured; refusing execution.",
+            )
+        return SandboxCapability(
+            True,
+            "docker_remote",
+            f"Configured remote sandbox worker at {worker_url}.",
+        )
+
+    return SandboxCapability(
+        False,
+        backend_name,
+        f"SANDBOX_BACKEND_NOT_IMPLEMENTED: '{backend_name}' is not a supported execution backend; "
+        "refusing to execute generated code.",
+    )
+
+
 @contextlib.contextmanager
 def isolated_workspace(source_dir: str):
     """
@@ -116,11 +338,16 @@ def isolated_workspace(source_dir: str):
     Automatically cleans up the temporary directory upon exit.
     """
     temp_dir = tempfile.mkdtemp(prefix="agy_sandbox_")
+    propagate_demo = is_demo_sandbox_enabled() and is_authorized_demo_workspace(source_dir)
+    if propagate_demo:
+        authorize_demo_workspace(temp_dir)
     try:
         if os.path.exists(source_dir):
             shutil.copytree(source_dir, temp_dir, dirs_exist_ok=True)
         yield temp_dir
     finally:
+        if propagate_demo:
+            revoke_demo_workspace(temp_dir)
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -187,17 +414,90 @@ class SandboxRunner:
     @staticmethod
     def _terminate_safely(proc: subprocess.Popen) -> Tuple[str, str]:
         """
-        Terminates a subprocess, waiting a bounded grace period before
-        escalating to kill(). Always waits for the process to actually
-        exit so it's never left as an orphan.
+        Terminates a subprocess and its complete process group, waiting a bounded
+        grace period before escalating to SIGKILL. Always waits with bounded pipe
+        drains so it never hangs indefinitely or leaves orphan processes.
         """
+        stdout_buf: str = ""
+        stderr_buf: str = ""
+
+        def _send_signal(sig: int) -> None:
+            if os.name != "nt":
+                is_pg_leader = getattr(proc, "_is_pg_leader", False)
+                if not is_pg_leader:
+                    try:
+                        is_pg_leader = (os.getpgid(proc.pid) == proc.pid)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        is_pg_leader = False
+
+                if is_pg_leader:
+                    try:
+                        os.killpg(proc.pid, sig)
+                        return
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+
+            try:
+                if sig == _SIGKILL:
+                    proc.kill()
+                else:
+                    proc.terminate()
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+        # Step 1: Send graceful termination signal (SIGTERM)
+        _send_signal(_SIGTERM)
+
+        # Step 2: Bounded drain during grace period
         try:
-            proc.terminate()
-            stdout, stderr = proc.communicate(timeout=_TERMINATE_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
-        return stdout or "", stderr or ""
+            out, err = proc.communicate(timeout=_TERMINATE_GRACE_SECONDS)
+            if out:
+                stdout_buf = out
+            if err:
+                stderr_buf = err
+            return stdout_buf, stderr_buf
+        except subprocess.TimeoutExpired as exc:
+            if exc.stdout:
+                stdout_buf = exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", errors="replace")
+            if exc.stderr:
+                stderr_buf = exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", errors="replace")
+
+        # Step 3: Escalate to force kill (SIGKILL)
+        _send_signal(_SIGKILL)
+
+        # Step 4: Bounded drain after SIGKILL
+        try:
+            out, err = proc.communicate(timeout=2.0)
+            if out:
+                stdout_buf = out
+            if err:
+                stderr_buf = err
+            return stdout_buf, stderr_buf
+        except subprocess.TimeoutExpired as exc:
+            if exc.stdout:
+                stdout_buf = exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", errors="replace")
+            if exc.stderr:
+                stderr_buf = exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", errors="replace")
+
+        # Step 5: Close pipe descriptors explicitly to prevent hanging on inherited descriptors
+        if proc.stdout and not proc.stdout.closed:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        if proc.stderr and not proc.stderr.closed:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
+        # Step 6: Bounded final wait
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+
+        return stdout_buf, stderr_buf
 
     @staticmethod
     def run_command(
@@ -206,6 +506,8 @@ class SandboxRunner:
         timeout: float = 30.0,
         allow_network: bool = False,
         cancel_check: Optional[Callable[[], bool]] = None,
+        tenant_id: Optional[str] = None,
+        execution_id: Optional[str] = None,
     ) -> TestExecutionResult:
         """
         Runs `cmd` under the sandbox allowlist and environment, polling for
@@ -218,19 +520,74 @@ class SandboxRunner:
         # Validate command against the allowlist
         validate_command(cmd)
 
+        # Enforce sandbox capability preflight before invoking any host subprocess
+        capability = check_sandbox_capability(target_workspace=cwd)
+        if not capability.available:
+            return TestExecutionResult(
+                success=False,
+                exit_code=-1,
+                passed_count=0,
+                failed_count=0,
+                stdout="",
+                stderr=capability.reason,
+                duration_seconds=0.0,
+                error_summary=f"BLOCKED_BY_SANDBOX_UNAVAILABLE: {capability.reason}",
+            )
+
+        if capability.backend == "docker_remote":
+            from backend.security.tenant import tenant_manager
+            from backend.security.auth import AuthMode
+            auth_mode_env = os.getenv("AUTH_MODE", "").strip().lower()
+            env_name = os.getenv("ENVIRONMENT", "").strip().lower()
+            is_production = (
+                auth_mode_env == "production"
+                or env_name == "production"
+                or tenant_manager.auth_mode == AuthMode.PRODUCTION
+                or not tenant_manager.dev_auth_fallback
+            )
+            clean_tenant = tenant_id.strip() if isinstance(tenant_id, str) else None
+            if is_production and (not clean_tenant or clean_tenant.lower() == "default"):
+                reason = "TENANT_IDENTITY_REQUIRED: production remote execution requires an authenticated, non-default organization/tenant identity."
+                return TestExecutionResult(
+                    success=False,
+                    exit_code=-1,
+                    passed_count=0,
+                    failed_count=0,
+                    stdout="",
+                    stderr=reason,
+                    duration_seconds=0.0,
+                    error_summary=reason,
+                )
+
+            from backend.sandbox.remote_client import SandboxRemoteClient
+            client = SandboxRemoteClient()
+            return client.execute(
+                cmd=cmd,
+                cwd=cwd,
+                timeout=timeout,
+                cancel_check=cancel_check,
+                tenant_id=clean_tenant or tenant_id,
+                execution_id=execution_id,
+            )
+
         env = get_sandbox_env(allow_network=allow_network)
         start_time = time.time()
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                shell=False,
-            )
+            popen_kwargs = {
+                "cwd": cwd,
+                "env": env,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+                "text": True,
+                "shell": False,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+            if os.name != "nt":
+                proc._is_pg_leader = True
         except Exception as e:
             duration = time.time() - start_time
             return TestExecutionResult(
@@ -252,22 +609,41 @@ class SandboxRunner:
                 try:
                     stdout, stderr = proc.communicate(timeout=_POLL_INTERVAL_SECONDS)
                     break
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
+                    if exc.stdout:
+                        stdout = exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", errors="replace")
+                    if exc.stderr:
+                        stderr = exc.stderr if isinstance(exc.stderr, str) else exc.stderr.decode("utf-8", errors="replace")
+
+                    # If the main process has already exited, any lingering open pipes
+                    # are from inherited/detached child processes. Terminate them safely.
+                    if proc.poll() is not None:
+                        term_out, term_err = SandboxRunner._terminate_safely(proc)
+                        stdout = stdout or term_out
+                        stderr = stderr or term_err
+                        break
+
                     elapsed = time.time() - start_time
                     if elapsed > timeout:
                         timed_out = True
-                        stdout, stderr = SandboxRunner._terminate_safely(proc)
+                        term_out, term_err = SandboxRunner._terminate_safely(proc)
+                        stdout = stdout or term_out
+                        stderr = stderr or term_err
                         break
                     if cancel_check is not None and cancel_check():
                         cancelled = True
-                        stdout, stderr = SandboxRunner._terminate_safely(proc)
+                        term_out, term_err = SandboxRunner._terminate_safely(proc)
+                        stdout = stdout or term_out
+                        stderr = stderr or term_err
                         break
                     continue
         finally:
             # Belt-and-suspenders: never return with the process still
             # alive, whatever exit path was taken above.
             if proc.poll() is None:
-                stdout, stderr = SandboxRunner._terminate_safely(proc)
+                term_out, term_err = SandboxRunner._terminate_safely(proc)
+                stdout = stdout or term_out
+                stderr = stderr or term_err
 
         duration = time.time() - start_time
         stdout = stdout or ""

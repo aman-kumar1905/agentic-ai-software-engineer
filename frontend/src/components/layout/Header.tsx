@@ -99,8 +99,8 @@ export const Header: React.FC<HeaderProps> = ({
               style={{
                 padding: '1px 5px',
                 borderRadius: 'var(--radius-xs)',
-                backgroundColor: 'rgba(99, 102, 241, 0.15)',
-                color: 'var(--brand-light)',
+                backgroundColor: 'rgba(234, 88, 12, 0.12)',
+                color: 'var(--brand-primary)',
                 fontWeight: 700,
                 fontSize: '9px',
                 textTransform: 'uppercase',

@@ -77,18 +77,30 @@ describe('NewRunPage - repository_id wiring', () => {
     expect(payload.repository_id).not.toBe(payload.project_id);
   });
 
-  it('does not fabricate a repository_id when the repo field is blank', async () => {
-    // The repo input is HTML `required`, so a truly empty string never
-    // reaches submission via the browser's own validation - a whitespace-
-    // only value is what actually reaches handleSubmit's trim() logic.
+  it('blocks submission and surfaces error when the repo field contains only whitespace', async () => {
     await fillAndSubmit('   ');
-    const payload = mockedCreateRun.mock.calls[0][0];
-
-    expect(payload.repository_id).toBeUndefined();
-    // project_id/metadata behavior for a blank repo is unchanged by this fix.
-    expect(payload.metadata.github_repo).toBe('');
-    // No repo to register - and nothing arbitrary should be registered either.
+    expect(mockedCreateRun).not.toHaveBeenCalled();
     expect(mockedRegisterRepository).not.toHaveBeenCalled();
+    expect(screen.getByText(/Please provide a valid GitHub repository/i)).toBeTruthy();
+  });
+
+  it('blocks submission when the repo field is empty', async () => {
+    await fillAndSubmit('');
+    expect(mockedCreateRun).not.toHaveBeenCalled();
+    expect(mockedRegisterRepository).not.toHaveBeenCalled();
+  });
+
+  it('surfaces error when form is submitted with an empty repo field', async () => {
+    render(<NewRunPage onRunCreated={vi.fn()} />);
+    const taskInput = screen.getByLabelText('Task Directive / Issue Description');
+    fireEvent.change(taskInput, { target: { value: 'Fix the bug' } });
+    const form = screen.getByRole('button', { name: /Launch Autonomous Run/i }).closest('form')!;
+    await act(async () => {
+      fireEvent.submit(form);
+    });
+    expect(mockedCreateRun).not.toHaveBeenCalled();
+    expect(mockedRegisterRepository).not.toHaveBeenCalled();
+    expect(screen.getByText(/Please provide a valid GitHub repository/i)).toBeTruthy();
   });
 
   it('registers/authorizes the target repository for the tenant before dispatching the run', async () => {
@@ -110,13 +122,16 @@ describe('NewRunPage - repository_id wiring', () => {
     expect(screen.getByText(/lacks REPO_MANAGE permission/)).toBeTruthy();
   });
 
-  it('preserves existing New Run behavior: default repo value, project_id override, and onRunCreated callback', async () => {
+  it('initializes with an empty repo field, displays helper text, and handles valid submission with project_id override', async () => {
     const onRunCreated = vi.fn();
     render(<NewRunPage onRunCreated={onRunCreated} />);
 
-    // Default repo value is pre-filled (existing behavior), left untouched.
+    // Default repo value is an empty string
     const repoInput = screen.getByLabelText('Target GitHub Repository') as HTMLInputElement;
-    expect(repoInput.value).toBe('agentic-ai-org/core-service');
+    expect(repoInput.value).toBe('');
+    expect(screen.getByText(/Must be an existing repository accessible to your configured GitHub credentials/i)).toBeTruthy();
+
+    fireEvent.change(repoInput, { target: { value: 'custom-org/custom-repo' } });
 
     const projectIdInput = screen.getByLabelText('Workspace Project Identifier (Optional)');
     fireEvent.change(projectIdInput, { target: { value: 'custom-project' } });
@@ -129,10 +144,12 @@ describe('NewRunPage - repository_id wiring', () => {
       fireEvent.click(submitBtn);
     });
 
+    expect(mockedRegisterRepository).toHaveBeenCalledWith({ repo_full_name: 'custom-org/custom-repo' });
+    expect(mockedCreateRun).toHaveBeenCalledTimes(1);
     const payload = mockedCreateRun.mock.calls[0][0];
     expect(payload.project_id).toBe('custom-project');
-    expect(payload.repository_id).toBe('agentic-ai-org/core-service');
-    expect(payload.metadata.github_repo).toBe('agentic-ai-org/core-service');
+    expect(payload.repository_id).toBe('custom-org/custom-repo');
+    expect(payload.metadata.github_repo).toBe('custom-org/custom-repo');
     expect(onRunCreated).toHaveBeenCalledWith('run_123');
   });
 });

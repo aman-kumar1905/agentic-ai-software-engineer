@@ -7,7 +7,7 @@ import {
   BarChart3,
   FileText,
   Settings,
-  Cpu,
+  Terminal,
 } from 'lucide-react';
 
 export type NavPage =
@@ -49,11 +49,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     <aside className="sidebar">
       <div className="sidebar-header">
         <div className="sidebar-logo-icon">
-          <Cpu size={18} />
+          <Terminal size={15} />
         </div>
         <div>
-          <div className="sidebar-logo-text">AI Software Engineer</div>
-          <div className="sidebar-subtitle">Control Plane v1.0.0</div>
+          <div className="sidebar-logo-text">AETHER // SWE</div>
+          <div className="sidebar-subtitle">MISSION CONTROL v1.0</div>
         </div>
       </div>
 
@@ -89,9 +89,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="sidebar-footer">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', color: 'var(--text-muted)' }}>
-          <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--success-text)' }} />
-          <span>Production Fast-Gateway</span>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-secondary)' }}>
+            <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: 'var(--success-text)' }} />
+            CONTROL PLANE
+          </span>
+          <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>RUNNING</span>
         </div>
       </div>
     </aside>

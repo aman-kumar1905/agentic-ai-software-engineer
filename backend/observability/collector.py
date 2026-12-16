@@ -272,31 +272,34 @@ class TelemetryCollector:
     ) -> None:
         """Universal event emitter that also accumulates model, tokens, and cost onto RunRecord."""
         effective_org = self._resolve_org(run_id, organization_id, tenant_id)
-        rec = self.store.get_run(run_id, effective_org)
-        if rec:
-            if model_name:
-                rec.model = model_name
-            if provider:
-                rec.provider = provider
-            if prompt_tokens:
-                rec.input_tokens += prompt_tokens
-            if completion_tokens:
-                rec.output_tokens += completion_tokens
-            if prompt_tokens or completion_tokens:
-                rec.total_tokens = rec.input_tokens + rec.output_tokens
-                if rec.model:
-                    in_c, out_c, tot_c, curr = self.pricing_manager.calculate_cost(
-                        rec.model, rec.input_tokens, rec.output_tokens
-                    )
-                    rec.estimated_input_cost = in_c
-                    rec.estimated_output_cost = out_c
-                    rec.estimated_total_cost = tot_c
-            if str(event_type).endswith("PR_PUBLISHED") or event_type == TelemetryEventType.PR_CREATED:
-                rec.pr_status = "PUBLISHED"
-                if details:
-                    rec.pr_url = details.get("pr_url")
-                    rec.pr_number = details.get("pr_number")
-            self.store.create_or_update_run(rec)
+        with _telemetry_guard("failed to update RunRecord in emit_event"):
+            rec = self.store.get_run(run_id, effective_org)
+            if rec:
+                if model_name:
+                    rec.model = model_name
+                if provider:
+                    rec.provider = provider
+                if prompt_tokens:
+                    rec.input_tokens += prompt_tokens
+                if completion_tokens:
+                    rec.output_tokens += completion_tokens
+                if prompt_tokens or completion_tokens:
+                    rec.total_tokens = rec.input_tokens + rec.output_tokens
+                    if rec.model:
+                        cost_res = self.pricing_manager.calculate_cost(
+                            rec.model, rec.input_tokens, rec.output_tokens
+                        )
+                        if cost_res is not None:
+                            in_c, out_c, tot_c, curr = cost_res
+                            rec.estimated_input_cost = in_c
+                            rec.estimated_output_cost = out_c
+                            rec.estimated_total_cost = tot_c
+                if str(event_type).endswith("PR_PUBLISHED") or event_type == TelemetryEventType.PR_CREATED:
+                    rec.pr_status = "PUBLISHED"
+                    if details:
+                        rec.pr_url = details.get("pr_url")
+                        rec.pr_number = details.get("pr_number")
+                self.store.create_or_update_run(rec)
 
         meta = dict(details or {})
         if node:
@@ -458,7 +461,12 @@ class TelemetryCollector:
             rec.rag_status = state.get("rag_status")
             rag_eval = state.get("rag_evaluation")
             if rag_eval:
-                rec.rag_quality_summary = f"Confidence: {getattr(rag_eval, 'confidence_score', 0.0)}"
+                conf = getattr(rag_eval, "confidence", None)
+                if conf is None and isinstance(rag_eval, dict):
+                    conf = rag_eval.get("confidence", rag_eval.get("confidence_score", 0.0))
+                if conf is None:
+                    conf = getattr(rag_eval, "confidence_score", 0.0)
+                rec.rag_quality_summary = f"Confidence: {conf}"
 
             # Revision count
             rec.revision_count = state.get("revision_count", rec.revision_count)
@@ -479,20 +487,27 @@ class TelemetryCollector:
                 rec.output_tokens = out_tokens
                 rec.total_tokens = in_tokens + out_tokens
 
-            # Cost calculation via centralized PricingManager
-            model_used = state.get("model") or rec.model or "gpt-4o"
-            provider_used = state.get("provider") or rec.provider or "openai"
+            # Truthful provider/model resolution (never invent openai/gpt-4o)
+            node_tel = state.get("node_telemetry") or []
+            last_llm_node = next(
+                (n for n in reversed(node_tel) if isinstance(n, dict) and n.get("provider") and n.get("provider") != "unknown"),
+                None,
+            )
+            model_used = state.get("model") or (last_llm_node.get("model") if last_llm_node else None) or rec.model or "unknown"
+            provider_used = state.get("provider") or (last_llm_node.get("provider") if last_llm_node else None) or rec.provider or "unknown"
             rec.model = model_used
             rec.provider = provider_used
 
-            if rec.total_tokens > 0:
-                in_cost, out_cost, tot_cost, curr = self.pricing_manager.calculate_cost(
+            if rec.total_tokens > 0 and model_used != "unknown":
+                cost_res = self.pricing_manager.calculate_cost(
                     model_used, rec.input_tokens, rec.output_tokens
                 )
-                rec.estimated_input_cost = in_cost
-                rec.estimated_output_cost = out_cost
-                rec.estimated_total_cost = tot_cost
-                rec.currency = curr
+                if cost_res is not None:
+                    in_cost, out_cost, tot_cost, curr = cost_res
+                    rec.estimated_input_cost = in_cost
+                    rec.estimated_output_cost = out_cost
+                    rec.estimated_total_cost = tot_cost
+                    rec.currency = curr
 
             self.store.create_or_update_run(rec)
             self.record_event(

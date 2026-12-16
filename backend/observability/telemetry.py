@@ -38,6 +38,12 @@ _FALLBACK_PRICING = {"prompt": 0.0005, "completion": 0.0015}
 _current_usage: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar(
     "_current_usage", default=None
 )
+_current_llm_trace: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar(
+    "_current_llm_trace", default=None
+)
+_last_llm_metadata: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar(
+    "_last_llm_metadata", default=None
+)
 
 
 def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
@@ -129,6 +135,48 @@ def collect_usage():
         yield _current_usage.get()
     finally:
         _current_usage.reset(token)
+
+
+@contextmanager
+def collect_llm_telemetry():
+    """
+    Context manager capturing per-call LLM execution telemetry (provider, model,
+    latency_ms, fallback_triggered, fallback_chain, attempt_count) for every
+    `invoke_structured()` call within its block.
+    """
+    trace: list = []
+    token = _current_llm_trace.set(trace)
+    try:
+        yield trace
+    finally:
+        _current_llm_trace.reset(token)
+
+
+def get_last_llm_metadata() -> Optional[Dict[str, Any]]:
+    """Returns metadata from the most recent `invoke_structured()` call in this context."""
+    return _last_llm_metadata.get()
+
+
+def _record_llm_call_metadata(
+    provider: str,
+    model: str,
+    latency_ms: float,
+    fallback_triggered: bool,
+    fallback_chain: list,
+    attempt_count: int,
+) -> None:
+    meta = {
+        "provider": provider or "unknown",
+        "model": model or "unknown",
+        "latency_ms": round(float(latency_ms), 2),
+        "fallback_triggered": bool(fallback_triggered),
+        "fallback_chain": list(fallback_chain),
+        "attempt_count": int(attempt_count),
+    }
+    _last_llm_metadata.set(meta)
+    trace = _current_llm_trace.get()
+    if trace is not None:
+        trace.append(meta)
 
 
 def _infer_provider(llm: Any) -> str:
@@ -537,11 +585,22 @@ def invoke_structured(
     from backend.schemas.telemetry import TelemetryEventType
 
     primary_provider = _infer_provider(llm)
+    primary_model = getattr(llm, "model", None) or getattr(llm, "model_name", None) or "unknown"
+    fallback_chain = [primary_provider]
     t0 = time.time()
 
     # Attempt 1: Primary Provider
     try:
-        return _dispatch_invoke(llm, schema, prompt)
+        res = _dispatch_invoke(llm, schema, prompt)
+        _record_llm_call_metadata(
+            provider=primary_provider,
+            model=primary_model,
+            latency_ms=(time.time() - t0) * 1000.0,
+            fallback_triggered=False,
+            fallback_chain=fallback_chain,
+            attempt_count=1,
+        )
+        return res
     except Exception as primary_exc:
         elapsed_ms = (time.time() - t0) * 1000.0
         classified_primary = classify_llm_exception(primary_exc, provider=primary_provider)
@@ -638,11 +697,21 @@ def invoke_structured(
             raise classified_primary from init_exc
 
         t1 = time.time()
+        fallback_chain.append(fallback_provider)
+        fallback_model = getattr(fallback_llm, "model", None) or getattr(fallback_llm, "model_name", None) or "unknown"
         try:
             result = _dispatch_invoke(fallback_llm, schema, prompt)
             print(
                 f"[LLM] Fallback provider '{fallback_provider}' succeeded in {time.time()-t1:.2f}s.",
                 flush=True,
+            )
+            _record_llm_call_metadata(
+                provider=fallback_provider,
+                model=fallback_model,
+                latency_ms=(time.time() - t0) * 1000.0,
+                fallback_triggered=True,
+                fallback_chain=fallback_chain,
+                attempt_count=2,
             )
             return result
         except Exception as fallback_exc:
@@ -687,11 +756,25 @@ def invoke_structured(
                     try:
                         second_fallback_llm = get_llm(provider=second_fallback_provider)
                         t2 = time.time()
+                        fallback_chain.append(second_fallback_provider)
+                        second_fallback_model = (
+                            getattr(second_fallback_llm, "model", None)
+                            or getattr(second_fallback_llm, "model_name", None)
+                            or "unknown"
+                        )
                         result = _dispatch_invoke(second_fallback_llm, schema, prompt)
                         print(
                             f"[LLM] Second fallback provider '{second_fallback_provider}' "
                             f"succeeded in {time.time()-t2:.2f}s.",
                             flush=True,
+                        )
+                        _record_llm_call_metadata(
+                            provider=second_fallback_provider,
+                            model=second_fallback_model,
+                            latency_ms=(time.time() - t0) * 1000.0,
+                            fallback_triggered=True,
+                            fallback_chain=fallback_chain,
+                            attempt_count=3,
                         )
                         return result
                     except Exception as second_fallback_exc:

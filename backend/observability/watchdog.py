@@ -10,6 +10,8 @@ decision left for later - this module is the detection logic itself,
 built so it can be tested deterministically without one.
 """
 
+import asyncio
+import logging
 import os
 from datetime import datetime, timezone
 from typing import List, Optional
@@ -17,6 +19,8 @@ from typing import List, Optional
 from backend.observability.collector import telemetry_collector
 from backend.observability.store import TelemetryStore, telemetry_store
 from backend.schemas.telemetry import RunRecord, TERMINAL_RUN_STATUSES
+
+logger = logging.getLogger(__name__)
 
 
 def _threshold_seconds(env_var: str, default: float) -> float:
@@ -64,6 +68,56 @@ class StuckRunWatchdog:
 
     def __init__(self, store: Optional[TelemetryStore] = None):
         self.store = store or telemetry_store
+        self._is_active: bool = False
+
+    @property
+    def is_active(self) -> bool:
+        """Returns True if a check_once execution is currently running in a worker thread."""
+        return self._is_active
+
+    def _sync_check_guarded(self) -> List[str]:
+        self._is_active = True
+        try:
+            return self.check_once()
+        finally:
+            self._is_active = False
+
+    async def run_loop(
+        self,
+        stop_event: asyncio.Event,
+        interval_seconds: Optional[float] = None,
+    ) -> None:
+        """
+        Runs the stuck-run detection loop in the background until stop_event is set.
+        Offloads synchronous database queries to a worker thread via asyncio.to_thread
+        to ensure the async event loop is never blocked.
+        """
+        interval = (
+            interval_seconds
+            if interval_seconds is not None
+            else _threshold_seconds("WATCHDOG_POLL_INTERVAL_SECONDS", 30.0)
+        )
+        while not stop_event.is_set():
+            try:
+                await asyncio.to_thread(self._sync_check_guarded)
+            except asyncio.CancelledError:
+                while self._is_active:
+                    await asyncio.sleep(0.01)
+                raise
+            except Exception as exc:
+                logger.warning("Watchdog check iteration failed: %s", exc, exc_info=True)
+
+            if stop_event.is_set():
+                break
+
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+            except asyncio.CancelledError:
+                while self._is_active:
+                    await asyncio.sleep(0.01)
+                raise
 
     def check_once(self) -> List[str]:
         """
@@ -101,7 +155,12 @@ class StuckRunWatchdog:
             if not current or current.status in TERMINAL_RUN_STATUSES or current.stuck_at:
                 continue
 
-            won = self.store.mark_stuck(rec.run_id, rec.organization_id)
+            won = self.store.mark_stuck(
+                rec.run_id,
+                rec.organization_id,
+                expected_last_activity=current.last_activity_at,
+                expected_status=current.status,
+            )
             if not won:
                 # Another watchdog instance/pass already claimed this run.
                 continue

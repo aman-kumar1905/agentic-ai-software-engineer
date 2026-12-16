@@ -11,12 +11,27 @@ import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { useRunsList } from './hooks/useRunsList';
 import { useAuth } from './hooks/useAuth';
+import { DemoReplayPayload } from './types/api';
 import './styles/globals.css';
 import './styles/components.css';
 
 export const App: React.FC = () => {
-  const [currentPage, setCurrentPage] = useState<NavPage>('overview');
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<NavPage>(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search).get('page') as NavPage;
+      if (p && ['overview', 'new-run', 'runs', 'approvals', 'analytics', 'audit', 'settings'].includes(p)) {
+        return p;
+      }
+    }
+    return 'overview';
+  });
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('runId');
+    }
+    return null;
+  });
+  const [activeReplay, setActiveReplay] = useState<DemoReplayPayload | null>(null);
 
   const { runs: pendingApprovalRuns, refetch: refetchPending } = useRunsList({
     status: 'WAITING_APPROVAL',
@@ -32,17 +47,25 @@ export const App: React.FC = () => {
 
   const handleNavigate = (page: NavPage) => {
     setSelectedRunId(null);
+    setActiveReplay(null);
     setCurrentPage(page);
     refetchPending();
   };
 
   const handleSelectRun = (runId: string) => {
+    setActiveReplay(null);
     setSelectedRunId(runId);
   };
 
   const handleRunCreated = (runId: string) => {
+    setActiveReplay(null);
     setSelectedRunId(runId);
     refetchPending();
+  };
+
+  const handleOpenReplay = (replay: DemoReplayPayload) => {
+    setActiveReplay(replay);
+    setSelectedRunId(`replay_${replay.preset_id}`);
   };
 
   return (
@@ -55,7 +78,11 @@ export const App: React.FC = () => {
       {selectedRunId ? (
         <RunDetailPage
           runId={selectedRunId}
-          onBack={() => setSelectedRunId(null)}
+          replay={activeReplay}
+          onBack={() => {
+            setSelectedRunId(null);
+            setActiveReplay(null);
+          }}
           canApprove={canApprove}
         />
       ) : currentPage === 'overview' ? (
@@ -64,11 +91,18 @@ export const App: React.FC = () => {
           onSelectRun={handleSelectRun}
         />
       ) : currentPage === 'new-run' ? (
-        <NewRunPage onRunCreated={handleRunCreated} />
+        <NewRunPage onRunCreated={handleRunCreated} onOpenReplay={handleOpenReplay} />
       ) : currentPage === 'runs' ? (
-        <RunsPage onSelectRun={handleSelectRun} />
+        <RunsPage
+          onSelectRun={handleSelectRun}
+          onNavigateNewRun={() => handleNavigate('new-run')}
+        />
       ) : currentPage === 'approvals' ? (
-        <ApprovalPage canApprove={canApprove} />
+        <ApprovalPage
+          canApprove={canApprove}
+          onSelectRun={handleSelectRun}
+          onNavigateRuns={() => handleNavigate('runs')}
+        />
       ) : currentPage === 'analytics' ? (
         <AnalyticsPage />
       ) : currentPage === 'audit' ? (

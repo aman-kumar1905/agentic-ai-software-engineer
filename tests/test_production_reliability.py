@@ -33,17 +33,17 @@ from backend.security.auth import AuthMode
 from backend.security.tenant import tenant_manager
 
 
-def _init_git_workspace(tmp_path, monkeypatch, project_id: str):
+def _init_git_workspace(tmp_path, monkeypatch, project_id: str, organization_id: str = "default-org"):
     """
-    Creates a real, git-initialized workspace/<project_id> under tmp_path
+    Creates a real, git-initialized workspace/<organization_id>/<project_id> under tmp_path
     and points nodes.py's os.getcwd()-based fallback path resolution at it,
     so developer_node's fallback write + git_prepare_node's diff
     computation exercise a genuine git baseline (as every real, cloned
     workspace has) instead of a canned/mocked diff. Asserts no ambient
-    workspace/<project_id> already exists at the real cwd (which would
+    workspace/<organization_id>/<project_id> already exists at the real cwd (which would
     shadow the tmp_path fallback and defeat the isolation).
     """
-    workspace_dir = tmp_path / "workspace" / project_id
+    workspace_dir = tmp_path / "workspace" / organization_id / project_id
     workspace_dir.mkdir(parents=True)
     subprocess.run(["git", "init"], cwd=str(workspace_dir), capture_output=True, text=True, check=True)
     subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=str(workspace_dir), capture_output=True, text=True)
@@ -52,8 +52,8 @@ def _init_git_workspace(tmp_path, monkeypatch, project_id: str):
     subprocess.run(["git", "add", "."], cwd=str(workspace_dir), capture_output=True, text=True, check=True)
     subprocess.run(["git", "commit", "-m", "initial commit"], cwd=str(workspace_dir), capture_output=True, text=True, check=True)
 
-    assert not (Path("workspace") / project_id).exists(), (
-        f"workspace/{project_id} already exists at the real cwd - pick a "
+    assert not (Path("workspace") / organization_id / project_id).exists(), (
+        f"workspace/{organization_id}/{project_id} already exists at the real cwd - pick a "
         "fresh project_id so the tmp_path fallback below isn't shadowed."
     )
     monkeypatch.setattr(os, "getcwd", lambda: str(tmp_path))
@@ -81,7 +81,7 @@ def _mock_offline_graph_dependencies(monkeypatch):
     )
     monkeypatch.setattr(
         "backend.qa.pipeline.QualityPipeline.run_all",
-        lambda repo_path, patches, timeout=30.0, cancel_check=None, user_request="", original_file_snapshots=None, true_original_snapshots=None: ([], None),
+        lambda repo_path, patches, timeout=30.0, cancel_check=None, user_request="", original_file_snapshots=None, true_original_snapshots=None, tenant_id=None: ([], None),
     )
     monkeypatch.setattr(
         "backend.agents.developer.revise_code_changes",
@@ -923,6 +923,51 @@ def test_gemini_rate_limit_after_nvidia_timeout_raises_llm_rate_limit_error(monk
     # within the same provider call - see _invoke_single_provider), and no
     # second fallback provider is available here, so gemini is invoked
     # exactly once before the run fails closed.
+    assert fallback.invocations == 1
+
+
+# 8b-i. test_groq_connection_failure_after_nvidia_transient_failure_fails_closed
+def test_groq_connection_failure_after_nvidia_transient_failure_fails_closed(monkeypatch):
+    """
+    Reproduces the exact production sequence observed in run_d87164757290:
+    1. Primary provider (NVIDIA) encounters a transient connection error.
+    2. NVIDIA capacity resilience retries up to NVIDIA_MAX_RETRIES and opens the circuit breaker.
+    3. Safe provider fallback switches to the configured secondary provider (Groq).
+    4. Groq encounters a connection error (e.g. groq.APIConnectionError("Connection error.")).
+    5. The error is classified as LLMTransientError with provider="groq".
+    6. Because the Groq failure is not a rate limit (which would trigger a 3rd attempt),
+       maximum provider attempts (2) are reached and the system fails closed cleanly.
+    7. No endless loops, no unhandled exceptions, and no credentials exposed in error.
+    """
+    import groq
+    from backend.core.config import NVIDIA_MAX_RETRIES
+
+    monkeypatch.setattr("backend.services.nvidia_resilience.sleep", lambda *a: None)
+
+    primary = FakeProviderLLM(
+        provider="nvidia",
+        failure=requests.exceptions.ConnectionError("Failed to resolve integrate.api.nvidia.com"),
+    )
+    fallback = FakeProviderLLM(
+        provider="groq",
+        failure=groq.APIConnectionError(message="Connection error.", request=None),
+    )
+
+    def fake_get_fallback_provider(*a, primary=None, exclude=None, **kw):
+        if exclude and "groq" in {e.lower() for e in exclude}:
+            return None
+        return "groq"
+
+    monkeypatch.setattr("backend.services.llm.get_fallback_provider", fake_get_fallback_provider)
+    monkeypatch.setattr("backend.services.llm.get_llm", lambda provider=None, **kw: fallback)
+
+    with pytest.raises(LLMTransientError) as exc_info:
+        invoke_structured(primary, RoutingDecision, "Prompt")
+
+    assert isinstance(exc_info.value, LLMTransientError)
+    assert exc_info.value.provider == "groq"
+    assert "connection error" in str(exc_info.value).lower()
+    assert primary.invocations == NVIDIA_MAX_RETRIES + 1
     assert fallback.invocations == 1
 
 
@@ -2675,7 +2720,7 @@ def test_waiting_approval_workspace_safety(tmp_path, monkeypatch):
     _mock_offline_graph_dependencies).
     """
     project_id = "hitl-lock-workspace"
-    _init_git_workspace(tmp_path, monkeypatch, project_id)
+    _init_git_workspace(tmp_path, monkeypatch, project_id, organization_id="org-hitl")
     _mock_offline_graph_dependencies(monkeypatch)
     monkeypatch.setattr("backend.graph.nodes.git_prepare_node", _real_git_prepare_node)
 
@@ -2724,7 +2769,8 @@ def test_patch_hash_integrity_with_concurrent_run_attempt(tmp_path, monkeypatch)
     meaningfully exercise the integrity check this test is actually about.
     """
     project_id = "drift-prevention-workspace"
-    _init_git_workspace(tmp_path, monkeypatch, project_id)
+    org_id = "org-drift-test"
+    _init_git_workspace(tmp_path, monkeypatch, project_id, organization_id=org_id)
     _mock_offline_graph_dependencies(monkeypatch)
     monkeypatch.setattr("backend.graph.nodes.git_prepare_node", _real_git_prepare_node)
 

@@ -6,6 +6,7 @@ waits for real subprocess termination) rather than long sleeps, and never
 makes real GitHub/network calls.
 """
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -382,6 +383,107 @@ class TestWatchdog:
         assert first is True
         assert second is False, "only the first caller should win the race"
 
+    def test_watchdog_race_with_heartbeat_aborts_stuck_marking(self, clean_state, monkeypatch):
+        """
+        A heartbeat occurring between the initial observation and the claim
+        must invalidate the claim so an active run is never marked stuck.
+        """
+        stale_ts = self._stale_iso(10)
+        _make_run(clean_state, "run-hb-race", "org-a", "RUNNING", last_activity_at=stale_ts)
+
+        # Agent emits fresh heartbeat
+        clean_state.update_activity("run-hb-race", "org-a", phase="developer")
+
+        # Watchdog tries to claim it using the stale timestamp it observed earlier
+        won = clean_state.mark_stuck(
+            "run-hb-race", "org-a",
+            expected_last_activity=stale_ts,
+            expected_status="RUNNING",
+        )
+        assert won is False, "mark_stuck must fail if last_activity_at or status changed"
+        rec = clean_state.get_run("run-hb-race", "org-a")
+        assert rec.stuck_at is None
+
+    def test_watchdog_race_with_initial_heartbeat_aborts_when_last_activity_was_none(self, clean_state):
+        """
+        When a run is initially evaluated as stale based on created_at / started_at
+        with last_activity_at=None, a fresh heartbeat arriving before mark_stuck
+        must cause mark_stuck to abort and return False.
+        """
+        _make_run(clean_state, "run-null-race", "org-a", "RUNNING", last_activity_at=None)
+
+        # Watchdog initially observed last_activity_at=None
+        rec = clean_state.get_run("run-null-race", "org-a")
+        assert rec.last_activity_at is None
+
+        # Agent emits its very first heartbeat
+        clean_state.update_activity("run-null-race", "org-a", phase="planner")
+
+        # Watchdog tries to claim it passing expected_last_activity=None
+        won = clean_state.mark_stuck(
+            "run-null-race", "org-a",
+            expected_last_activity=None,
+            expected_status="RUNNING",
+        )
+        assert won is False, "mark_stuck must abort if last_activity_at changed from NULL to a timestamp"
+        assert clean_state.get_run("run-null-race", "org-a").stuck_at is None
+
+    def test_watchdog_marks_stuck_when_last_activity_remains_null(self, clean_state):
+        """
+        A genuine stale run that never emitted any heartbeat (last_activity_at is still None)
+        must be successfully marked stuck when expected_last_activity=None is passed.
+        """
+        _make_run(clean_state, "run-null-stale", "org-a", "RUNNING", last_activity_at=None)
+
+        won = clean_state.mark_stuck(
+            "run-null-stale", "org-a",
+            expected_last_activity=None,
+            expected_status="RUNNING",
+        )
+        assert won is True, "mark_stuck must succeed when last_activity_at remains NULL"
+        assert clean_state.get_run("run-null-stale", "org-a").stuck_at is not None
+
+    def test_stale_run_recovers_on_fresh_activity(self, clean_state):
+        """
+        A run previously flagged as stuck_at must clear stuck_at when fresh
+        activity/heartbeat arrives, recovering to normal active monitoring.
+        """
+        _make_run(clean_state, "run-recover-1", "org-a", "RUNNING")
+        won = clean_state.mark_stuck("run-recover-1", "org-a")
+        assert won is True
+        assert clean_state.get_run("run-recover-1", "org-a").stuck_at is not None
+
+        # Fresh activity arrives
+        clean_state.update_activity("run-recover-1", "org-a", phase="qa")
+
+        rec = clean_state.get_run("run-recover-1", "org-a")
+        assert rec.stuck_at is None, "stuck_at must be cleared on fresh activity"
+        assert rec.current_phase == "qa"
+
+    def test_watchdog_atomic_concurrency_race_multithreaded(self, clean_state):
+        """
+        Spawns multiple concurrent threads attempting to claim the same stale run.
+        Exactly one caller must succeed.
+        """
+        import concurrent.futures
+        stale_ts = self._stale_iso(20)
+        _make_run(clean_state, "run-thread-race", "org-a", "RUNNING", last_activity_at=stale_ts)
+
+        results = []
+        def attempt_claim():
+            return clean_state.mark_stuck(
+                "run-thread-race", "org-a",
+                expected_last_activity=stale_ts,
+                expected_status="RUNNING",
+            )
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            futures = [executor.submit(attempt_claim) for _ in range(16)]
+            results = [f.result() for f in futures]
+
+        assert results.count(True) == 1, "Exactly one thread must win the race"
+        assert results.count(False) == 15
+
     def test_watchdog_does_not_cancel_completed_run(self, clean_state, monkeypatch):
         monkeypatch.setenv("RUN_STUCK_RUNNING_SECONDS", "1")
         _make_run(
@@ -437,3 +539,92 @@ class TestRaceSafety:
             runner.resume_run(
                 "run-race-resume", ApprovalDecision(approved=True), organization_id="org-a"
             )
+
+
+# ============================================================================
+# Watchdog async background loop & shutdown safety
+# ============================================================================
+
+class TestWatchdogAsyncLoop:
+    @pytest.mark.anyio
+    async def test_watchdog_loop_executes_and_stops_on_event(self, clean_state):
+        watchdog = StuckRunWatchdog(store=clean_state)
+        call_count = 0
+        original_check = watchdog.check_once
+
+        def tracking_check():
+            nonlocal call_count
+            call_count += 1
+            return original_check()
+
+        watchdog.check_once = tracking_check
+        stop_event = asyncio.Event()
+
+        task = asyncio.create_task(
+            watchdog.run_loop(stop_event, interval_seconds=0.02)
+        )
+        await asyncio.sleep(0.05)
+        stop_event.set()
+        await asyncio.wait_for(task, timeout=1.0)
+
+        assert task.done() is True
+        assert call_count >= 1
+
+    @pytest.mark.anyio
+    async def test_watchdog_loop_resilient_to_exceptions(self, clean_state):
+        watchdog = StuckRunWatchdog(store=clean_state)
+        call_count = 0
+
+        def flaky_check():
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise RuntimeError("simulated transient database lock")
+            return []
+
+        watchdog.check_once = flaky_check
+        stop_event = asyncio.Event()
+
+        task = asyncio.create_task(
+            watchdog.run_loop(stop_event, interval_seconds=0.02)
+        )
+        await asyncio.sleep(0.06)
+        stop_event.set()
+        await asyncio.wait_for(task, timeout=1.0)
+
+        assert task.done() is True
+        assert call_count >= 2, "loop must continue after handling exception"
+
+    @pytest.mark.anyio
+    async def test_watchdog_loop_waits_for_active_worker_before_stopping(self, clean_state):
+        import time
+        watchdog = StuckRunWatchdog(store=clean_state)
+        in_progress = False
+        completed = False
+
+        def slow_check():
+            nonlocal in_progress, completed
+            in_progress = True
+            time.sleep(0.08)
+            in_progress = False
+            completed = True
+            return []
+
+        watchdog.check_once = slow_check
+        stop_event = asyncio.Event()
+
+        task = asyncio.create_task(
+            watchdog.run_loop(stop_event, interval_seconds=0.01)
+        )
+        # Give worker time to start executing slow_check in to_thread
+        await asyncio.sleep(0.02)
+        assert in_progress is True, "worker thread should be currently executing"
+
+        # Signal stop while worker is in-flight
+        stop_event.set()
+        await asyncio.wait_for(task, timeout=1.0)
+
+        assert completed is True, "in-flight worker thread must complete before loop finishes"
+        assert in_progress is False
+        assert watchdog.is_active is False
+

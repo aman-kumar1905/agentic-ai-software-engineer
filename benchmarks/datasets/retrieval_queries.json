@@ -1,0 +1,254 @@
+[
+  {
+    "id": "ret-01",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "convert_amount truncates fractional cents instead of half-up Decimal rounding",
+    "expected_files": ["ledger/currency.py"],
+    "expected_symbols": ["convert_amount"]
+  },
+  {
+    "id": "ret-02",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Monetary value quantization to 2 decimal places using ROUND_HALF_UP",
+    "expected_files": ["ledger/currency.py"],
+    "expected_symbols": ["round_currency"]
+  },
+  {
+    "id": "ret-03",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "LedgerService transfer debits source account before checking idempotency_key cache",
+    "expected_files": ["ledger/service.py"],
+    "expected_symbols": ["LedgerService.transfer"]
+  },
+  {
+    "id": "ret-04",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Prevent negative balance when applying delta to account",
+    "expected_files": ["ledger/accounts.py"],
+    "expected_symbols": ["AccountRegistry.apply_delta"]
+  },
+  {
+    "id": "ret-05",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Unsupported currency pair error raised during exchange rate lookup",
+    "expected_files": ["ledger/currency.py"],
+    "expected_symbols": ["convert_amount"]
+  },
+  {
+    "id": "ret-06",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Fix double debit on replayed payment request with duplicate transaction key",
+    "expected_files": ["ledger/service.py"],
+    "expected_symbols": ["LedgerService.transfer"]
+  },
+  {
+    "id": "ret-07",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Where are accounts initialized with initial_balance and currency?",
+    "expected_files": ["ledger/accounts.py"],
+    "expected_symbols": ["AccountRegistry.create_account"]
+  },
+  {
+    "id": "ret-08",
+    "repo_root": "demo_repos/ledger-service",
+    "query": "Replayed money movement should return TransferResult with replayed=True",
+    "expected_files": ["ledger/service.py"],
+    "expected_symbols": ["LedgerService.transfer"]
+  },
+  {
+    "id": "ret-09",
+    "repo_root": "demo_repos/config-parser",
+    "query": "parse_numeric_expr fails on arithmetic strings like 30 * 2",
+    "expected_files": ["parser/loader.py"],
+    "expected_symbols": ["parse_numeric_expr"]
+  },
+  {
+    "id": "ret-10",
+    "repo_root": "demo_repos/config-parser",
+    "query": "Reject boolean values inside numeric configuration parser",
+    "expected_files": ["parser/loader.py"],
+    "expected_symbols": ["parse_numeric_expr"]
+  },
+  {
+    "id": "ret-11",
+    "repo_root": "demo_repos/config-parser",
+    "query": "Validate timeout_seconds and memory_mb bounds against ConfigSchema",
+    "expected_files": ["parser/validator.py"],
+    "expected_symbols": ["validate_config_dict"]
+  },
+  {
+    "id": "ret-12",
+    "repo_root": "demo_repos/config-parser",
+    "query": "Missing required keys raise ConfigValidationError",
+    "expected_files": ["parser/validator.py", "parser/schema.py"],
+    "expected_symbols": ["validate_config_dict", "ConfigValidationError"]
+  },
+  {
+    "id": "ret-13",
+    "repo_root": "demo_repos/config-parser",
+    "query": "JSON configuration loading resolves expressions before validating bounds",
+    "expected_files": ["parser/loader.py"],
+    "expected_symbols": ["load_config"]
+  },
+  {
+    "id": "ret-14",
+    "repo_root": "demo_repos/config-parser",
+    "query": "Default schema limits max_timeout and max_memory_mb",
+    "expected_files": ["parser/schema.py"],
+    "expected_symbols": ["ConfigSchema"]
+  },
+  {
+    "id": "ret-15",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "SlidingWindowLimiter does not evict expired requests at exact window boundary",
+    "expected_files": ["limiter/window.py"],
+    "expected_symbols": ["SlidingWindowLimiter.allow_request"]
+  },
+  {
+    "id": "ret-16",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "Compute remaining quota inside sliding time window",
+    "expected_files": ["limiter/window.py"],
+    "expected_symbols": ["SlidingWindowLimiter.remaining"]
+  },
+  {
+    "id": "ret-17",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "Middleware raises RateLimitExceeded when tenant exceeds request cap",
+    "expected_files": ["limiter/middleware.py"],
+    "expected_symbols": ["RateLimitGuard.check"]
+  },
+  {
+    "id": "ret-18",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "Per-key timestamp deque bucket creation and clearing",
+    "expected_files": ["limiter/storage.py"],
+    "expected_symbols": ["InMemoryBucketStore.get_queue", "InMemoryBucketStore.clear"]
+  },
+  {
+    "id": "ret-19",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "Off-by-one bug at cutoff equals now minus window_seconds",
+    "expected_files": ["limiter/window.py"],
+    "expected_symbols": ["SlidingWindowLimiter.allow_request"]
+  },
+  {
+    "id": "ret-20",
+    "repo_root": "demo_repos/rate-limiter",
+    "query": "Enforce tenant quota check via RateLimitGuard",
+    "expected_files": ["limiter/middleware.py"],
+    "expected_symbols": ["RateLimitGuard.check"]
+  },
+  {
+    "id": "ret-21",
+    "repo_root": "backend",
+    "query": "Static security analyzer flags eval exec and shell=True in patches",
+    "expected_files": ["qa/pipeline.py"],
+    "expected_symbols": ["QualityPipeline.check_security"]
+  },
+  {
+    "id": "ret-22",
+    "repo_root": "backend",
+    "query": "LLM optimism cannot override failing pytest or AST checks in StructuredQAJudge",
+    "expected_files": ["qa/judge.py"],
+    "expected_symbols": ["StructuredQAJudge.evaluate"]
+  },
+  {
+    "id": "ret-23",
+    "repo_root": "backend",
+    "query": "Pytest exit code 5 handling when repository contains test files",
+    "expected_files": ["qa/pipeline.py"],
+    "expected_symbols": ["QualityPipeline.check_pytest"]
+  },
+  {
+    "id": "ret-24",
+    "repo_root": "backend",
+    "query": "Check protected paths and directory traversal patterns",
+    "expected_files": ["policy/path_filter.py"],
+    "expected_symbols": ["matches_protected_path", "is_traversal_attack"]
+  },
+  {
+    "id": "ret-25",
+    "repo_root": "backend",
+    "query": "PolicyEvaluator checks protected branches dependency changes and max lines",
+    "expected_files": ["policy/evaluator.py"],
+    "expected_symbols": ["PolicyEvaluator.evaluate"]
+  },
+  {
+    "id": "ret-26",
+    "repo_root": "backend",
+    "query": "Symlink-safe repository relative path containment check",
+    "expected_files": ["policy/path_filter.py"],
+    "expected_symbols": ["safe_repo_relative_path"]
+  },
+  {
+    "id": "ret-27",
+    "repo_root": "backend",
+    "query": "Compute SHA-256 cryptographic patch hash and verify workspace drift",
+    "expected_files": ["vcs/git_manager.py"],
+    "expected_symbols": ["GitWorkspaceManager.compute_patch_hash", "GitWorkspaceManager.verify_workspace_drift"]
+  },
+  {
+    "id": "ret-28",
+    "repo_root": "backend",
+    "query": "Process-scoped GitHub HTTP authorization header without writing .git/config",
+    "expected_files": ["vcs/git_manager.py"],
+    "expected_symbols": ["build_github_auth_header"]
+  },
+  {
+    "id": "ret-29",
+    "repo_root": "backend",
+    "query": "Stale workspace lock detection and PID-based recovery",
+    "expected_files": ["vcs/workspace_lock.py"],
+    "expected_symbols": ["WorkspaceLockManager"]
+  },
+  {
+    "id": "ret-30",
+    "repo_root": "backend",
+    "query": "RetrievalEvaluator classifies context as RELEVANT PARTIAL or INSUFFICIENT",
+    "expected_files": ["rag/evaluator.py"],
+    "expected_symbols": ["RetrievalEvaluator.evaluate"]
+  },
+  {
+    "id": "ret-31",
+    "repo_root": "backend",
+    "query": "QueryRewriter synthesizes targeted search terms up to MAX_RETRIEVAL_ATTEMPTS",
+    "expected_files": ["rag/evaluator.py"],
+    "expected_symbols": ["QueryRewriter.rewrite"]
+  },
+  {
+    "id": "ret-32",
+    "repo_root": "backend",
+    "query": "Load tenant-namespaced FAISS index from vector_store",
+    "expected_files": ["rag/retriever.py", "rag/indexer.py"],
+    "expected_symbols": ["load_project_index", "get_vector_store_path"]
+  },
+  {
+    "id": "ret-33",
+    "repo_root": "backend",
+    "query": "Check why Production SANDBOX_EXECUTION_BACKEND rejects local subprocess runner",
+    "expected_files": ["sandbox/runner.py"],
+    "expected_symbols": ["check_sandbox_capability"]
+  },
+  {
+    "id": "ret-34",
+    "repo_root": "backend",
+    "query": "Durable SqliteSaver checkpointer initialization and resume_run Command",
+    "expected_files": ["graph/runner.py"],
+    "expected_symbols": ["AgentRunner._init_checkpointer", "AgentRunner.resume_run"]
+  },
+  {
+    "id": "ret-35",
+    "repo_root": "backend",
+    "query": "Additive rewrite guard check_patch_scope detects destructive non-Python deletions",
+    "expected_files": ["developer/patch_scope.py", "qa/pipeline.py"],
+    "expected_symbols": ["detect_unsafe_additive_rewrite", "QualityPipeline.check_patch_scope"]
+  },
+  {
+    "id": "ret-36",
+    "repo_root": "backend",
+    "query": "Circuit breaker and exponential backoff retry on NVIDIA 503 ResourceExhausted",
+    "expected_files": ["services/nvidia_resilience.py", "observability/telemetry.py"],
+    "expected_symbols": ["_invoke_nvidia_with_resilience"]
+  }
+]

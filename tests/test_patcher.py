@@ -122,3 +122,22 @@ def test_edge_cases_and_non_python_files():
     res_txt = SafePatcher.apply_patch(source_txt, patch_txt)
     assert res_txt.is_valid is True
     assert res_txt.applied_content == "def my_bad_python_code()\n  print('hello'"
+
+
+def test_markdown_fence_stripping():
+    """
+    Test that SafePatcher strips outer markdown code fences from Python snippets.
+    """
+    fenced_code = "```python\ndef calculate_total(numbers: list) -> int:\n    return sum(numbers)\n```"
+    patch = FilePatch(
+        file_path="utils.py",
+        original_code_snippet="",
+        updated_code_snippet=fenced_code,
+        explanation="Add calculate_total with fenced markdown.",
+    )
+    res = SafePatcher.apply_patch("", patch)
+    assert res.is_valid is True
+    assert res.syntax_errors == []
+    assert "```python" not in res.applied_content
+    assert res.applied_content.strip() == "def calculate_total(numbers: list) -> int:\n    return sum(numbers)"
+

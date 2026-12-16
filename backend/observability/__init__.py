@@ -1,8 +1,10 @@
 from backend.observability.telemetry import (
     ZERO_USAGE,
+    collect_llm_telemetry,
     collect_usage,
     estimate_cost_usd,
     extract_usage,
+    get_last_llm_metadata,
     invoke_structured,
     merge_usage,
     run_context,
@@ -36,9 +38,11 @@ sanitize_payload = sanitize_telemetry_payload
 
 __all__ = [
     "ZERO_USAGE",
+    "collect_llm_telemetry",
     "collect_usage",
     "estimate_cost_usd",
     "extract_usage",
+    "get_last_llm_metadata",
     "invoke_structured",
     "merge_usage",
     "run_context",

@@ -72,3 +72,8 @@ class AgentState(TypedDict, total=False):
     policy_config: Optional[PolicyConfig]
     policy_result: Optional[PolicyEvaluationResult]
     policy_telemetry: Optional[PolicyTelemetry]
+
+    # Truthful per-node LLM & latency telemetry
+    node_telemetry: Optional[List[Dict[str, Any]]]
+    provider: Optional[str]
+    model: Optional[str]

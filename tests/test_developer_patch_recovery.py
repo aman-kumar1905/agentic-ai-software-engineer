@@ -440,7 +440,9 @@ class TestDeveloperNodeE2EReadmeSection:
         output = developer_node(state)
 
         assert len(output["generated_patches"]) == 1
-        assert output["generated_patches"][0].file_path == "README.md"
-        written = (workspace_dir / "README.md").read_text(encoding="utf-8")
-        assert "## E2E Test" in written
+        patch = output["generated_patches"][0]
+        assert patch.file_path == "README.md"
+        assert "## E2E Test" in patch.updated_code_snippet
+        # The persistent workspace remains unchanged before git_prepare_node.
+        assert (workspace_dir / "README.md").read_text(encoding="utf-8") == _REAL_README_CONTENT
         assert route_after_developer({**output, "revision_count": 0}) == "qa"

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { RunStatusResponse, TelemetryEvent } from '../types/api';
 import { runsApi } from '../api/runs';
+import { demoApi } from '../api/demo';
 
 const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED', 'BLOCKED']);
 
@@ -12,13 +13,17 @@ export function useRunPolling(runId: string | null, intervalMs = 2000) {
   const [isPolling, setIsPolling] = useState<boolean>(false);
 
   const timerRef = useRef<any>(null);
+  const isReplay = Boolean(runId && runId.startsWith('replay_'));
 
   const fetchStatus = useCallback(async () => {
-    if (!runId) return;
+    if (!runId || isReplay) return;
     try {
+      const useDemoEndpoints = runId.startsWith('demo_');
       const [statusRes, eventsRes] = await Promise.all([
-        runsApi.getRunStatus(runId),
-        runsApi.getRunEvents(runId).catch(() => ({ run_id: runId, events: [] })),
+        useDemoEndpoints ? demoApi.getDemoRunStatus(runId) : runsApi.getRunStatus(runId),
+        (useDemoEndpoints ? demoApi.getDemoRunEvents(runId) : runsApi.getRunEvents(runId)).catch(
+          () => ({ run_id: runId, events: [] })
+        ),
       ]);
 
       setRunStatus(statusRes);
@@ -37,10 +42,10 @@ export function useRunPolling(runId: string | null, intervalMs = 2000) {
     } catch (err: any) {
       setError(err.message || 'Failed to poll run status');
     }
-  }, [runId]);
+  }, [runId, isReplay]);
 
   useEffect(() => {
-    if (!runId) {
+    if (!runId || isReplay) {
       setRunStatus(null);
       setEvents([]);
       setIsPolling(false);
@@ -63,7 +68,7 @@ export function useRunPolling(runId: string | null, intervalMs = 2000) {
         timerRef.current = null;
       }
     };
-  }, [runId, intervalMs, fetchStatus]);
+  }, [runId, isReplay, intervalMs, fetchStatus]);
 
   const stopPolling = useCallback(() => {
     setIsPolling(false);

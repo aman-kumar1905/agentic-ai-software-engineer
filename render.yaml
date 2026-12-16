@@ -29,6 +29,23 @@ services:
       # instead of being rejected. Never omit this on a real deployment.
       - key: AUTH_MODE
         value: production
+      - key: ENVIRONMENT
+        value: production
+      # Restricted demo mode allows public visitors to run the 3 bundled presets
+      # inside demo_repos/ safely while rejecting arbitrary external repos.
+      - key: DEMO_SANDBOX_MODE
+        value: "true"
+      - key: SANDBOX_EXECUTION_BACKEND
+        sync: false
+      - key: SANDBOX_WORKER_URL
+        sync: false
+      - key: SANDBOX_WORKER_AUTH_TOKEN
+        sync: false
+      # Comma-separated frontend origins allowed by CORS (e.g. https://your-app.vercel.app)
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
       - key: GITHUB_TOKEN
         sync: false
       - key: OPENAI_API_KEY

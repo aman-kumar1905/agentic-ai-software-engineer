@@ -106,7 +106,13 @@ def _read_lock_file_metadata(lock_file: Path) -> Optional[Dict[str, Any]]:
         raw = lock_file.read_text(encoding="utf-8").strip()
         if not raw:
             return None
-        return json.loads(raw)
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            obj, _ = json.JSONDecoder().raw_decode(raw)
+            if isinstance(obj, dict):
+                return obj
+            return None
     except Exception:
         return None
 
@@ -228,8 +234,10 @@ class WorkspaceLockManager:
                             "acquired_at": datetime.now(timezone.utc).isoformat(),
                         }
                         try:
+                            encoded = json.dumps(metadata).encode("utf-8")
                             os.lseek(fd, 0, os.SEEK_SET)
-                            os.write(fd, json.dumps(metadata).encode("utf-8"))
+                            os.write(fd, encoded)
+                            os.ftruncate(fd, len(encoded))
                         except Exception:
                             pass
 

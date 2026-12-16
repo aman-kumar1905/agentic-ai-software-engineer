@@ -1,41 +1,81 @@
 :root {
-  /* Color Palette - Deep Dark Developer Platform */
-  --bg-base: #090d16;
-  --bg-surface: #0f172a;
-  --bg-surface-elevated: #162036;
-  --bg-surface-hover: #1e293b;
-  --bg-surface-active: #23314b;
+  /* ==========================================================================
+     Autonomous Agent Mission Control Design Tokens
+     Aesthetics: Engineering Journal + Engineering Terminal + Mission Control
+     ========================================================================== */
 
-  --border-subtle: rgba(51, 65, 85, 0.4);
-  --border-default: #334155;
-  --border-strong: #475569;
-  --border-focus: #6366f1;
+  /* Base Application Canvas */
+  --bg-base: #0e1117;
+  --bg-surface: #141822;
+  --bg-surface-elevated: #1c2230;
+  --bg-surface-hover: #252d3f;
+  --bg-surface-active: #2c354a;
 
-  /* Brand / Primary */
-  --brand-primary: #6366f1;
-  --brand-primary-hover: #4f46e5;
-  --brand-light: #818cf8;
-  --brand-subtle: rgba(99, 102, 241, 0.15);
-  --brand-border: rgba(99, 102, 241, 0.4);
+  /* Borders & Dividers */
+  --border-subtle: rgba(82, 82, 91, 0.35);
+  --border-default: #3f3f46;
+  --border-strong: #52525b;
+  --border-focus: #ea580c;
 
-  /* Semantic Feedback */
-  --success-text: #34d399;
+  /* Mission Control Primary Action / Gate Accent (Burnt Orange) */
+  --brand-primary: #ea580c;
+  --brand-primary-hover: #c2410c;
+  --brand-light: #fb923c;
+  --brand-subtle: rgba(234, 88, 12, 0.15);
+  --brand-border: rgba(234, 88, 12, 0.45);
+  --shadow-glow: 0 0 20px rgba(234, 88, 12, 0.25);
+
+  /* Mission Control Editorial Journal Surfaces (Warm Off-White / Muted Canvas) */
+  --canvas-base: #fbf8ff;
+  --canvas-surface: #ffffff;
+  --canvas-surface-subtle: #f4f2fd;
+  --canvas-surface-elevated: #eeedf7;
+  --canvas-border: #e3e1ec;
+  --canvas-border-strong: #c8c5ca;
+  --canvas-text-primary: #1a1b22;
+  --canvas-text-secondary: #5f5e61;
+  --canvas-text-muted: #8e7166;
+
+  /* Mission Control Inset Graphite Terminal (Compute Deck) */
+  --terminal-bg: #121214;
+  --terminal-surface: #18181b;
+  --terminal-surface-high: #27272a;
+  --terminal-border: #27272a;
+  --terminal-border-subtle: #1f1f23;
+  --terminal-text-primary: #f4f2fd;
+  --terminal-text-secondary: #a1a1aa;
+  --terminal-text-muted: #71717a;
+  --terminal-prompt: #ea580c;
+
+  /* Mission Gate Indicators */
+  --gate-accent: #ea580c;
+  --gate-accent-hover: #c2410c;
+  --gate-accent-active: #9a3412;
+  --gate-accent-subtle: rgba(234, 88, 12, 0.12);
+  --gate-accent-border: rgba(234, 88, 12, 0.4);
+
+  /* Semantic Feedback & Verification Gates (Emerald / Amber / Coral / Sky) */
+  --success-text: #10b981;
+  --success-text-accessible: #006947;
   --success-bg: rgba(16, 185, 129, 0.12);
   --success-border: rgba(16, 185, 129, 0.35);
 
-  --warning-text: #fbbf24;
+  --warning-text: #f59e0b;
+  --warning-text-accessible: #b45309;
   --warning-bg: rgba(245, 158, 11, 0.12);
   --warning-border: rgba(245, 158, 11, 0.35);
 
-  --danger-text: #f87171;
+  --danger-text: #ef4444;
+  --danger-text-accessible: #ba1a1a;
   --danger-bg: rgba(239, 68, 68, 0.12);
   --danger-border: rgba(239, 68, 68, 0.35);
 
   --info-text: #38bdf8;
+  --info-text-accessible: #0284c7;
   --info-bg: rgba(14, 165, 233, 0.12);
   --info-border: rgba(14, 165, 233, 0.35);
 
-  /* Typography */
+  /* Technical Typography Hierarchy */
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
   --text-muted: #64748b;
@@ -43,7 +83,7 @@
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
 
-  /* Radii & Shadows */
+  /* Radii & Elevation Shadows */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -53,8 +93,8 @@
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5), 0 4px 6px -4px rgba(0, 0, 0, 0.5);
-  --shadow-glow: 0 0 20px rgba(99, 102, 241, 0.25);
 
+  /* Micro-interactions */
   --transition-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
   --transition-normal: 250ms cubic-bezier(0.4, 0, 0.2, 1);
 }
