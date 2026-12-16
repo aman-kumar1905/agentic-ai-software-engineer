@@ -235,7 +235,7 @@ def _provision_demo_workspace(preset_id: str, project_id: str) -> str:
 
 
 def _has_any_llm_key() -> bool:
-    for env_key in ("NVIDIA_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+    for env_key in ("NVIDIA_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
         if os.getenv(env_key, "").strip():
             return True
     return False

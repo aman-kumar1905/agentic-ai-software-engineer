@@ -178,3 +178,35 @@ def test_health_ready_reports_sandbox_backend_and_probes_remote_worker():
             report_up = mgr.check_readiness(watchdog_task=None)
         assert report_up["checks"]["sandbox_backend"]["worker_reachable"] is True
         assert report_up["checks"]["sandbox_backend"]["ready"] is True
+
+
+def test_demo_mode_accepts_google_api_key_only():
+    from backend.api.demo import _has_any_llm_key
+
+    demo_rate_limiter.reset()
+    with patch.dict(
+        os.environ,
+        {
+            "DEMO_SANDBOX_MODE": "true",
+            "AUTH_MODE": "production",
+            "ENVIRONMENT": "production",
+            "SANDBOX_EXECUTION_BACKEND": "",
+            "NVIDIA_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "GROQ_API_KEY": "",
+            "OPENAI_API_KEY": "",
+            "GOOGLE_API_KEY": "google-gemini-test-key",
+        },
+        clear=False,
+    ):
+        assert _has_any_llm_key() is True
+
+        app = create_app(runner=_mock_runner())
+        client = TestClient(app)
+        resp = client.post(
+            "/api/v1/demo/run",
+            json={"preset_id": "ledger-service"},
+            headers={"X-Forwarded-For": "198.51.100.42"},
+        )
+        assert resp.status_code == 202, resp.text
+        assert resp.json()["preset_id"] == "ledger-service"
