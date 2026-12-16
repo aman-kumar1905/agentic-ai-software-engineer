@@ -51,6 +51,7 @@ class ModelPricingManager:
             "claude-3-haiku": PricingRate(prompt_per_1k=0.00025, completion_per_1k=0.00125),
             "gemini-1.5-flash": PricingRate(prompt_per_1k=0.000075, completion_per_1k=0.0003),
             "gemini-2.0-flash": PricingRate(prompt_per_1k=0.000075, completion_per_1k=0.0003),
+            "gemini-3.6-flash": PricingRate(prompt_per_1k=0.00075, completion_per_1k=0.00375),
             "gemini": PricingRate(prompt_per_1k=0.000075, completion_per_1k=0.0003),
             "gemini-1.5-pro": PricingRate(prompt_per_1k=0.00125, completion_per_1k=0.005),
             "llama-3": PricingRate(prompt_per_1k=0.0002, completion_per_1k=0.0002),

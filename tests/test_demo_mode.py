@@ -210,3 +210,41 @@ def test_demo_mode_accepts_google_api_key_only():
         )
         assert resp.status_code == 202, resp.text
         assert resp.json()["preset_id"] == "ledger-service"
+
+
+def test_gemini_api_key_unified_resolution_and_groq_fallback_order(monkeypatch):
+    from unittest.mock import MagicMock
+    import backend.core.config as cfg_mod
+    from backend.observability.pricing import ModelPricingManager
+    import backend.services.llm as llm_mod
+
+    for k in ("NVIDIA_API_KEY", "GOOGLE_API_KEY", "GEMINI_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY", "LLM_FALLBACK_PROVIDER", "LLM_FALLBACK_ENABLED"):
+        monkeypatch.delenv(k, raising=False)
+    for attr in ("NVIDIA_API_KEY", "GOOGLE_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setattr(llm_mod, attr, None)
+        monkeypatch.setattr(cfg_mod, attr, None)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-only-secret")
+    cfg_mod.validate_config("gemini")
+    assert llm_mod._has_provider_credentials("gemini") is True
+    assert llm_mod.get_fallback_provider(primary="nvidia") == "gemini"
+
+    fake_cls = MagicMock()
+    with patch("langchain_google_genai.ChatGoogleGenerativeAI", fake_cls):
+        llm_mod.get_llm(provider="gemini")
+    assert fake_cls.call_args.kwargs["google_api_key"] == "gem-only-secret"
+
+    # Groq included in gemini and openai fallback chains and explicit override
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-key")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+    assert llm_mod.get_fallback_provider(primary="gemini") == "groq"
+    assert llm_mod.get_fallback_provider(primary="openai") == "groq"
+    monkeypatch.setenv("LLM_FALLBACK_PROVIDER", "groq")
+    assert llm_mod.get_fallback_provider(primary="nvidia") == "groq"
+
+    rate = ModelPricingManager().get_rate("gemini-3.6-flash")
+    assert rate is not None
+    assert rate.prompt_per_1k == 0.00075
+    assert rate.completion_per_1k == 0.00375

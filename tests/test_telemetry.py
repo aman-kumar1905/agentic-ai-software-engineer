@@ -190,6 +190,7 @@ class TestInvokeStructured:
         for env_name in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY"):
             monkeypatch.delenv(env_name, raising=False)
             monkeypatch.setattr(llm_module, env_name, None)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
         llm = FakeLLM(parsed=None, raw=None, direct_content="")
         with pytest.raises(LLMMalformedResponseError):

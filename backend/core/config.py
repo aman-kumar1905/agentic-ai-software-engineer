@@ -7,7 +7,7 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "nvidia").strip().lower()
 LLM_MODEL_NAME = os.getenv("LLM_MODEL_NAME")  # provider-specific default applied in services/llm.py
 
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 # Groq is a credentialed FALLBACK provider only (see backend/services/llm.py's
 # _FALLBACK_ORDER) - it is never selected as LLM_PROVIDER (primary) by any
@@ -79,11 +79,30 @@ def get_frontend_origins() -> list[str]:
 FRONTEND_ORIGINS = get_frontend_origins()
 
 
+_UNSET = object()
+
+
+def get_gemini_api_key(fallback: object = _UNSET) -> str | None:
+    """Resolves Gemini API key from GOOGLE_API_KEY or GEMINI_API_KEY."""
+    env_google = os.getenv("GOOGLE_API_KEY")
+    if env_google and env_google.strip():
+        return env_google.strip()
+    env_gemini = os.getenv("GEMINI_API_KEY")
+    if env_gemini and env_gemini.strip():
+        return env_gemini.strip()
+    if "GOOGLE_API_KEY" not in os.environ and "GEMINI_API_KEY" not in os.environ:
+        val = GOOGLE_API_KEY if fallback is _UNSET else fallback
+        if isinstance(val, str):
+            return val.strip() or None
+        return None if val is None else str(val)
+    return None
+
+
 def validate_config(provider: str | None = None):
     """Validates that necessary provider keys are present prior to LLM invocation."""
     eff_provider = (provider or os.getenv("LLM_PROVIDER", LLM_PROVIDER)).strip().lower()
     nvidia_key = os.getenv("NVIDIA_API_KEY", NVIDIA_API_KEY)
-    google_key = os.getenv("GOOGLE_API_KEY", GOOGLE_API_KEY)
+    google_key = get_gemini_api_key()
     openai_key = os.getenv("OPENAI_API_KEY", OPENAI_API_KEY)
 
     if eff_provider == "nvidia" and not nvidia_key:

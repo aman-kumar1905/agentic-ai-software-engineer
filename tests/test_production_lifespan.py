@@ -465,6 +465,8 @@ class TestReadinessEndpoint:
         monkeypatch.setenv("LLM_PROVIDER", "nvidia")
         monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test-key")
         monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setattr(llm_module, "GOOGLE_API_KEY", None)
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         # Also clear groq (env AND the module's own imported constant) -
         # otherwise a real GROQ_API_KEY in whatever .env this suite runs

@@ -602,6 +602,7 @@ class TestMalformedResponseHandling:
         for env_name, attr_name in [("GOOGLE_API_KEY", "GOOGLE_API_KEY"), ("OPENAI_API_KEY", "OPENAI_API_KEY"), ("GROQ_API_KEY", "GROQ_API_KEY")]:
             monkeypatch.delenv(env_name, raising=False)
             monkeypatch.setattr(llm_module, attr_name, None)
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
         llm = FakeNvidiaLLM(bind_content="", direct_content="")
 

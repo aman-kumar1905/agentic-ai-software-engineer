@@ -1812,6 +1812,8 @@ def _set_provider_credentials(monkeypatch, nvidia=None, gemini=None, openai=None
         else:
             monkeypatch.delenv(env_name, raising=False)
             monkeypatch.setattr(llm_module, attr_name, None)
+    if not gemini:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
 
 # 22b. NVIDIA-only mode: LLM_FALLBACK_ENABLED=false disables fallback

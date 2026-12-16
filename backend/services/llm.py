@@ -9,6 +9,7 @@ from backend.core.config import (
     GOOGLE_API_KEY,
     OPENAI_API_KEY,
     GROQ_API_KEY,
+    get_gemini_api_key,
     validate_config,
 )
 
@@ -81,7 +82,7 @@ def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
         )
 
     nvidia_key = os.getenv("NVIDIA_API_KEY", NVIDIA_API_KEY)
-    google_key = os.getenv("GOOGLE_API_KEY", GOOGLE_API_KEY)
+    google_key = get_gemini_api_key(fallback=GOOGLE_API_KEY)
     openai_key = os.getenv("OPENAI_API_KEY", OPENAI_API_KEY)
     groq_key = os.getenv("GROQ_API_KEY", GROQ_API_KEY)
 
@@ -174,7 +175,7 @@ def _has_provider_credentials(provider: str) -> bool:
     if provider == "nvidia":
         return bool(os.getenv("NVIDIA_API_KEY", NVIDIA_API_KEY))
     if provider == "gemini":
-        return bool(os.getenv("GOOGLE_API_KEY", GOOGLE_API_KEY))
+        return bool(get_gemini_api_key(fallback=GOOGLE_API_KEY))
     if provider == "openai":
         return bool(os.getenv("OPENAI_API_KEY", OPENAI_API_KEY))
     if provider == "groq":
@@ -188,8 +189,8 @@ def _has_provider_credentials(provider: str) -> bool:
 # hand-rolling three near-duplicate if/else ladders.
 _FALLBACK_ORDER = {
     "nvidia": ("groq", "gemini", "openai"),
-    "gemini": ("nvidia", "openai"),
-    "openai": ("nvidia", "gemini"),
+    "gemini": ("nvidia", "groq", "openai"),
+    "openai": ("nvidia", "groq", "gemini"),
     "groq": ("nvidia", "gemini", "openai"),
 }
 
@@ -228,7 +229,7 @@ def get_fallback_provider(
         # normal credential-checked preference order below instead.
         candidate = explicit_fallback.strip().lower()
         if (
-            candidate in ("nvidia", "gemini", "openai")
+            candidate in ("nvidia", "gemini", "openai", "groq")
             and candidate not in excluded
             and _has_provider_credentials(candidate)
         ):
