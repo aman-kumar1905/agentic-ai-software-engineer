@@ -133,6 +133,81 @@ def router_node(state: AgentState) -> dict:
     }
 
 
+def _build_verbatim_target_files_section(
+    project_path,
+    chunks: list,
+    extra_text: str = "",
+    max_file_chars: int = 12000,
+    max_files: int = 5,
+) -> str:
+    """
+    Reads safe, non-protected target files verbatim from disk so patch-generation
+    prompts receive exact raw source code (never truncated AST fragments).
+    """
+    if project_path is None:
+        return ""
+
+    from pathlib import Path
+    from backend.policy.path_filter import matches_protected_path
+    from backend.rag.evaluator import extract_potential_filenames
+    from backend.schemas.policy import PolicyConfig
+
+    root = Path(project_path)
+    if not root.exists():
+        return ""
+
+    protected_patterns = PolicyConfig().protected_paths
+    candidate_paths: list[str] = []
+    for p in extract_potential_filenames(extra_text or ""):
+        if p not in candidate_paths:
+            candidate_paths.append(p)
+    for ch in chunks or []:
+        fp = getattr(ch, "file_path", None)
+        if fp and fp not in candidate_paths:
+            candidate_paths.append(fp)
+
+    already_whole_file = {
+        getattr(ch, "file_path", "").replace("\\", "/")
+        for ch in (chunks or [])
+        if getattr(ch, "chunk_type", None) == "whole_file"
+    }
+
+    sections: list[str] = []
+    seen_real: set[str] = set()
+    for rel_candidate in candidate_paths:
+        if len(sections) >= max_files:
+            break
+        safe_path = _safe_repo_relative_target(root, rel_candidate)
+        if safe_path is None or not safe_path.exists() or not safe_path.is_file():
+            continue
+        try:
+            rel_posix = safe_path.relative_to(root.resolve()).as_posix()
+        except Exception:
+            continue
+        if rel_posix in seen_real or rel_posix in already_whole_file:
+            continue
+        is_prot, _ = matches_protected_path(rel_posix, protected_patterns)
+        if is_prot:
+            continue
+        try:
+            raw_content = safe_path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        if len(raw_content) > max_file_chars:
+            continue
+        seen_real.add(rel_posix)
+        sections.append(
+            f"[COMPLETE FILE CONTENT - verbatim, nothing omitted]\nFILE: {rel_posix}\n{raw_content}\n---"
+        )
+
+    if not sections:
+        return ""
+    return (
+        "\n=== VERBATIM TARGET FILE CONTENTS (copy original_code_snippet character-for-character from here) ===\n"
+        + "\n".join(sections)
+    )
+
+
 def format_categorized_context(chunks: list) -> str:
     """
     Groups retrieved CodeChunks into 5 structured sections:
@@ -261,6 +336,113 @@ def planner_node(state: AgentState) -> dict:
     }
 
 
+def _merge_chunks_with_scores(
+    existing_chunks: list,
+    existing_scores: list,
+    new_chunks: list,
+    new_scores: list,
+    limit: Optional[int] = None,
+) -> tuple[list, list]:
+    """Merges chunk lists keeping highest score per (file_path, start_line, symbol_name)."""
+    merged: dict[tuple, tuple] = {}
+    for ch, sc in zip(existing_chunks, existing_scores):
+        key = (ch.file_path, getattr(ch, "start_line", 1), getattr(ch, "symbol_name", None))
+        if key not in merged or sc > merged[key][1]:
+            merged[key] = (ch, sc)
+    for ch, sc in zip(new_chunks, new_scores):
+        key = (ch.file_path, getattr(ch, "start_line", 1), getattr(ch, "symbol_name", None))
+        if key not in merged or sc > merged[key][1]:
+            merged[key] = (ch, sc)
+    ordered = sorted(merged.values(), key=lambda pair: pair[1], reverse=True)
+    if limit is not None:
+        ordered = ordered[:limit]
+    return [pair[0] for pair in ordered], [pair[1] for pair in ordered]
+
+
+def _hydrate_missing_referenced_files(
+    project_path,
+    candidate_refs: list[str],
+    repo_context: list,
+    scores: list,
+    all_chunks: list,
+    chunk_file_fn,
+    max_total_chars: int = 12000,
+) -> tuple[list, list]:
+    """
+    Deterministically hydrates missing explicitly referenced files strictly
+    inside `project_path`, rejecting traversal attempts and policy-protected paths.
+    """
+    from pathlib import Path
+    from backend.policy.path_filter import (
+        is_traversal_attack,
+        matches_protected_path,
+        safe_repo_relative_path,
+    )
+    from backend.schemas.policy import PolicyConfig
+
+    if project_path is None or not Path(project_path).exists() or not candidate_refs:
+        return repo_context, scores
+
+    root = Path(project_path).resolve()
+    protected_patterns = PolicyConfig().protected_paths
+    already_present = {
+        c.file_path.replace("\\", "/").lower() for c in repo_context
+    }
+
+    hydrated_chunks = list(repo_context)
+    hydrated_scores = list(scores)
+    budget_remaining = max_total_chars
+
+    for raw_ref in candidate_refs:
+        if budget_remaining <= 0:
+            break
+        ref = (raw_ref or "").strip()
+        if not ref or is_traversal_attack(ref):
+            continue
+
+        safe_target = safe_repo_relative_path(root, ref)
+        if safe_target is None or not safe_target.exists() or not safe_target.is_file():
+            continue
+
+        try:
+            rel_posix = safe_target.relative_to(root).as_posix()
+        except Exception:
+            continue
+
+        is_prot, _ = matches_protected_path(rel_posix, protected_patterns)
+        if is_prot:
+            continue
+
+        if rel_posix.lower() in already_present or any(
+            rf.endswith(rel_posix.lower()) or rel_posix.lower().endswith(rf)
+            for rf in already_present
+        ):
+            continue
+
+        file_chunks = [
+            c for c in (all_chunks or [])
+            if c.file_path.replace("\\", "/").lower() == rel_posix.lower()
+        ]
+        if not file_chunks:
+            try:
+                file_chunks = chunk_file_fn(str(safe_target), rel_posix)
+            except Exception:
+                file_chunks = []
+
+        for ch in file_chunks:
+            content_len = len(getattr(ch, "content", "") or "")
+            if content_len > budget_remaining and hydrated_chunks:
+                break
+            hydrated_chunks.append(ch)
+            hydrated_scores.append(1.0)
+            budget_remaining -= content_len
+
+        if file_chunks:
+            already_present.add(rel_posix.lower())
+
+    return hydrated_chunks, hydrated_scores
+
+
 def knowledge_node(state: AgentState) -> dict:
     check_cancelled(state)
     mark_activity(state, "knowledge")
@@ -284,7 +466,12 @@ def knowledge_node(state: AgentState) -> dict:
     from backend.indexer.ast_chunker import chunk_file
     from backend.indexer.retriever import SimpleBM25Index, HybridRetriever
     from backend.indexer.models import CodeChunk
-    from backend.rag.evaluator import RetrievalEvaluator, QueryRewriter
+    from backend.rag.evaluator import (
+        QueryRewriter,
+        RetrievalEvaluator,
+        extract_missing_referenced_files,
+        extract_potential_filenames,
+    )
     from backend.schemas.rag import RAGTelemetry, RAGStatus
 
     sparse_candidates = []
@@ -368,7 +555,7 @@ def knowledge_node(state: AgentState) -> dict:
     search_results = retriever.retrieve(
         sparse_candidates=sparse_candidates,
         dense_candidates=dense_candidates,
-        top_k=4,
+        top_k=6,
     )
     repo_context = [res.chunk for res in search_results]
     scores = [res.score for res in search_results]
@@ -383,9 +570,12 @@ def knowledge_node(state: AgentState) -> dict:
 
     query_rewrite = None
     attempt = 1
+    missing_file_refs = extract_missing_referenced_files(eval_result.missing_context)
 
-    # Bounded query rewriting if retrieval evaluation is INSUFFICIENT
-    if eval_result.status == "INSUFFICIENT":
+    # Bounded query rewriting if retrieval evaluation is INSUFFICIENT or explicit referenced files are missing
+    if eval_result.status == "INSUFFICIENT" or (
+        eval_result.status == "PARTIAL" and bool(missing_file_refs)
+    ):
         rewritten = QueryRewriter.rewrite(
             issue_text=state["user_message"],
             current_query=current_query,
@@ -394,6 +584,7 @@ def knowledge_node(state: AgentState) -> dict:
         )
         if rewritten and rewritten != current_query:
             query_rewrite = rewritten
+            current_query = rewritten
             attempt += 1
             if all_chunks:
                 try:
@@ -424,17 +615,43 @@ def knowledge_node(state: AgentState) -> dict:
             new_search_results = retriever.retrieve(
                 sparse_candidates=sparse_candidates,
                 dense_candidates=dense_candidates,
-                top_k=4,
+                top_k=6,
             )
             if new_search_results:
-                repo_context = [res.chunk for res in new_search_results]
-                scores = [res.score for res in new_search_results]
+                repo_context, scores = _merge_chunks_with_scores(
+                    repo_context,
+                    scores,
+                    [res.chunk for res in new_search_results],
+                    [res.score for res in new_search_results],
+                    limit=8,
+                )
                 eval_result = RetrievalEvaluator.evaluate(
                     issue_text=state["user_message"],
-                    query=rewritten,
+                    query=current_query,
                     chunks=repo_context,
                     scores=scores,
                 )
+                missing_file_refs = extract_missing_referenced_files(eval_result.missing_context)
+
+    # Deterministic, security-guarded hydration for any still-missing explicitly referenced workspace files
+    if missing_file_refs or extract_potential_filenames(state["user_message"]):
+        explicit_candidates = list(dict.fromkeys(missing_file_refs + extract_potential_filenames(state["user_message"])))
+        pre_len = len(repo_context)
+        repo_context, scores = _hydrate_missing_referenced_files(
+            project_path=project_path,
+            candidate_refs=explicit_candidates,
+            repo_context=repo_context,
+            scores=scores,
+            all_chunks=all_chunks,
+            chunk_file_fn=chunk_file,
+        )
+        if len(repo_context) > pre_len:
+            eval_result = RetrievalEvaluator.evaluate(
+                issue_text=state["user_message"],
+                query=current_query,
+                chunks=repo_context,
+                scores=scores,
+            )
 
     rag_status = (
         RAGStatus.RAG_INSUFFICIENT_CONTEXT.value
@@ -734,6 +951,11 @@ def developer_node(state: AgentState) -> dict:
                 except Exception as e:
                     print(f"Patch context consolidation notice: {e}")
             context_str = format_categorized_context(repo_context)
+            verbatim_section = _build_verbatim_target_files_section(
+                project_path=project_path,
+                chunks=repo_context,
+                extra_text=state["user_message"],
+            )
             rag_eval = state.get("rag_evaluation")
             context_warning = ""
             if rag_eval and getattr(rag_eval, "status", None) == "INSUFFICIENT":
@@ -751,11 +973,13 @@ EXECUTION PLAN:
 
 STRUCTURED REPOSITORY CONTEXT:
 {context_str}
+{verbatim_section}
 
 Return a list of precise FilePatches. For each patch, provide the file path, the exact original code snippet to be replaced, and the updated code snippet.
 
 CRITICAL FORMATTING RULE:
-- Do NOT wrap updated_code_snippet in markdown code blocks or backticks (e.g. ```python or ```). Provide only the raw source code text.
+- Do NOT wrap updated_code_snippet or original_code_snippet in markdown code blocks or backticks (e.g. ```python or ```). Provide only the raw source code text.
+- Copy original_code_snippet CHARACTER-FOR-CHARACTER (exact indentation, comments, blank lines) from the VERBATIM TARGET FILE CONTENTS block above — OR for small files where you rewrite/update the whole file cleanly, set original_code_snippet="" and provide the complete updated file content in updated_code_snippet.
 
 Modify ONLY what the user's request actually asks for. Preserve all unrelated existing content exactly as shown - do not rewrite, reformat, reorder, or paraphrase any part of a file the user did not ask you to change, and do not remove existing sections.
 
@@ -816,19 +1040,17 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
 
                 val_result = SafePatcher.apply_patch(source_content, patch)
                 if not val_result.is_valid:
-                    # Mirror QualityPipeline.check_ast's own distinction
-                    # (backend/qa/pipeline.py): a non-Python file's mismatch
-                    # is exclusively "the anchor didn't match the real file"
-                    # - never a Python syntax/AST violation, since SafePatcher
-                    # only runs its Python-syntax check after a successful
-                    # snippet replacement. That is a recoverable
-                    # patch-generation problem (the LLM's anchor was stale or
-                    # fragmented), not a security or code-safety violation,
-                    # so it is routed to the existing bounded revision loop
-                    # instead of hard-failing the run. A .py file's failure
-                    # keeps hard-failing unchanged, since it may reflect a
-                    # genuine AST/syntax problem that must not be bypassed.
-                    if patch.file_path.lower().endswith(".py"):
+                    is_anchor_mismatch = any(
+                        "Target original snippet not found" in err
+                        for err in (val_result.syntax_errors or [])
+                    )
+                    rev_count = state.get("revision_count", 0)
+                    # Route snippet-anchor mismatches (including .py files) into the
+                    # bounded revision loop while retries remain; fail closed immediately
+                    # on genuine Python syntax errors OR once MAX_REVISIONS is exhausted.
+                    if patch.file_path.lower().endswith(".py") and (
+                        not is_anchor_mismatch or rev_count >= MAX_REVISIONS
+                    ):
                         raise ValueError(
                             f"AST pre-flight validation failed for {patch.file_path}: {val_result.syntax_errors}"
                         )
@@ -840,9 +1062,6 @@ For any file shown above marked [COMPLETE FILE CONTENT - verbatim, nothing omitt
                         reason="Patch pre-flight validation failed (target snippet not found; not a Python syntax error).",
                         category=FailureCategory.PATCH_APPLICATION_FAILURE.value,
                     )
-                    # Nothing from this batch is trusted once one patch's
-                    # anchor didn't match - never apply the rest partially,
-                    # and never let a failed batch look like a success.
                     generated_patches = []
                     break
                 if val_result.applied_content is not None:

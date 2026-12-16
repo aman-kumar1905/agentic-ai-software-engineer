@@ -190,6 +190,8 @@ def classify_llm_exception(exc: Exception, provider: Optional[str] = None) -> LL
         or "outputparserexception" in exc_type
         or "outputparser" in exc_type
         or "json_invalid" in exc_str
+        or "json_validate_failed" in exc_str
+        or "failed to validate json" in exc_str
         or "expecting value" in exc_str
         or "eof while parsing" in exc_str
         or "unterminated string" in exc_str

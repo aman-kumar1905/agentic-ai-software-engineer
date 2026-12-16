@@ -32,18 +32,18 @@ _DEFAULT_MODELS = {
     "nvidia": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
     "gemini": "gemini-3.6-flash",
     "openai": "gpt-4o",
-    # openai/gpt-oss-20b, hosted on Groq (not NVIDIA - same open-weight model,
-    # different infrastructure). Verified live (2026-09-27) against the
-    # installed langchain-groq==1.1.3: with_structured_output(RoutingDecision,
-    # include_raw=True) returns a correctly parsed result in <1s. The larger
-    # openai/gpt-oss-120b was tried first and rejected - it failed the exact
-    # same live request with "Tool choice is required, but model did not call
-    # a tool" (400), producing free-form JSON prose instead of a tool call.
-    "groq": "openai/gpt-oss-20b",
+    # openai/gpt-oss-120b on Groq gives larger model capacity for complex code-patch
+    # schemas, with automatic fallback in telemetry.py to qwen/qwen3.8-27b
+    # (both verified permitted via Groq /openai/v1/models).
+    "groq": "openai/gpt-oss-120b",
 }
 
 
-def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
+def get_llm(
+    provider: Optional[str] = None,
+    timeout: Optional[float] = None,
+    model: Optional[str] = None,
+):
     """
     Initializes and returns the configured LLM client with bounded timeout.
     Supports 'nvidia', 'gemini', and 'openai'.
@@ -68,8 +68,9 @@ def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
     # the configured primary there already - this guard changes nothing
     # for them.
     configured_primary = os.getenv("LLM_PROVIDER", LLM_PROVIDER).strip().lower()
-    explicit_model = os.getenv("LLM_MODEL_NAME") or LLM_MODEL_NAME
-    model = (explicit_model if eff_provider == configured_primary else None) or _DEFAULT_MODELS.get(eff_provider)
+    explicit_model = model or (os.getenv("LLM_MODEL_NAME") or LLM_MODEL_NAME if eff_provider == configured_primary else None)
+    model = explicit_model or _DEFAULT_MODELS.get(eff_provider)
+    eff_max_tokens = int(os.getenv("LLM_MAX_TOKENS", "8192"))
     if not model:
         # Fail closed with a clear, actionable error instead of silently
         # constructing a provider client with model=None, which each SDK
@@ -132,7 +133,13 @@ def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
         # client-side request parameter - the existing LLM_TIMEOUT
         # classification and provider fallback (to Gemini) are what
         # actually handle this, unchanged.
-        client = ChatNVIDIA(model=model, api_key=nvidia_key, temperature=0, timeout=eff_timeout)
+        client = ChatNVIDIA(
+            model=model,
+            api_key=nvidia_key,
+            temperature=0,
+            timeout=eff_timeout,
+            max_tokens=eff_max_tokens,
+        )
         setattr(client, "_provider", "nvidia")
         setattr(client, "_timeout", eff_timeout)
         return client
@@ -153,7 +160,16 @@ def get_llm(provider: Optional[str] = None, timeout: Optional[float] = None):
 
     if eff_provider == "groq":
         from langchain_groq import ChatGroq
-        client = ChatGroq(model=model, api_key=groq_key, temperature=0, timeout=eff_timeout)
+        groq_kwargs = {
+            "model": model,
+            "api_key": groq_key,
+            "temperature": 0,
+            "timeout": eff_timeout,
+            "max_tokens": eff_max_tokens,
+        }
+        if "gpt-oss" in model.lower() and "reasoning_effort" in getattr(ChatGroq, "model_fields", {}):
+            groq_kwargs["reasoning_effort"] = os.getenv("GROQ_REASONING_EFFORT", "low")
+        client = ChatGroq(**groq_kwargs)
         setattr(client, "_provider", "groq")
         setattr(client, "_timeout", eff_timeout)
         return client

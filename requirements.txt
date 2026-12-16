@@ -14,3 +14,5 @@ faiss-cpu
 pytest
 langchain-openai
 langchain-groq
+ruff
+mypy

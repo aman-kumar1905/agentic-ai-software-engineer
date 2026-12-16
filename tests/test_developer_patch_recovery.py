@@ -151,18 +151,80 @@ class TestGenuineHardFailuresUnaffected:
     """Requirement: security/unsafe-path/AST violations must still hard-fail
     immediately, unchanged."""
 
-    def test_python_file_anchor_mismatch_still_hard_fails(self, tmp_path, monkeypatch):
+    def test_python_file_anchor_mismatch_routes_to_revision_when_retries_remain(self, tmp_path, monkeypatch):
+        """A .py snippet-anchor mismatch is recoverable while revision_count < MAX_REVISIONS."""
         patch = FilePatch(
             file_path="main.py",
             original_code_snippet="def missing():\n    pass\n",
             updated_code_snippet="def missing():\n    return 1\n",
             explanation="edit",
         )
+        output = _run_developer_node_with_patch(
+            tmp_path, monkeypatch, "py-mismatch-recov", "main.py", "def real():\n    pass\n", patch,
+        )
+        assert output["generated_patches"] == []
+        qa_result = output.get("qa_result")
+        assert qa_result is not None
+        assert qa_result.status == "FAIL"
+        assert qa_result.failure_category == FailureCategory.PATCH_APPLICATION_FAILURE.value
+        assert route_after_developer({**output, "revision_count": 0}) == "revision"
+
+    def test_python_file_anchor_mismatch_still_hard_fails(self, tmp_path, monkeypatch):
+        """Once MAX_REVISIONS is exhausted, a .py anchor mismatch must fail closed with AST_FAILURE."""
+        patch = FilePatch(
+            file_path="main.py",
+            original_code_snippet="def missing():\n    pass\n",
+            updated_code_snippet="def missing():\n    return 1\n",
+            explanation="edit",
+        )
+
+        class _FakePatchResult:
+            patches = [patch]
+
+        _real_git_workspace_with_file(tmp_path, monkeypatch, "py-mismatch", "main.py", "def real():\n    pass\n")
+        monkeypatch.setattr(
+            "backend.graph.nodes.generate_code_changes",
+            lambda user_request, plan, knowledge: DeveloperResult(
+                summary="stub", changes=[], requires_testing=True, notes=[]
+            ),
+        )
+        monkeypatch.setattr(
+            "backend.graph.nodes.invoke_structured",
+            lambda llm, schema_cls, prompt, *a, **k: _FakePatchResult(),
+        )
+        state = {
+            "user_message": "Update main.py",
+            "project_id": "py-mismatch",
+            "revision_count": MAX_REVISIONS,
+            "repo_context": [
+                CodeChunk(
+                    file_path="main.py",
+                    content="def real():\n    pass\n",
+                    start_line=1,
+                    end_line=2,
+                    chunk_type="module",
+                )
+            ],
+        }
+        try:
+            developer_node(state)
+            assert False, "expected a hard ValueError when MAX_REVISIONS is reached"
+        except ValueError as e:
+            assert "AST pre-flight validation failed" in str(e)
+
+    def test_python_syntax_error_still_hard_fails_immediately(self, tmp_path, monkeypatch):
+        """Genuine Python syntax errors must always hard-fail even with retries remaining."""
+        patch = FilePatch(
+            file_path="main.py",
+            original_code_snippet="def real():\n    pass",
+            updated_code_snippet="def real(:\n    pass",
+            explanation="broken syntax",
+        )
         try:
             _run_developer_node_with_patch(
-                tmp_path, monkeypatch, "py-mismatch", "main.py", "def real():\n    pass\n", patch,
+                tmp_path, monkeypatch, "py-syntax-err", "main.py", "def real():\n    pass\n", patch,
             )
-            assert False, "expected a hard ValueError for a .py anchor mismatch"
+            assert False, "expected ValueError for Python syntax error"
         except ValueError as e:
             assert "AST pre-flight validation failed" in str(e)
 

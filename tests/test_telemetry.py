@@ -195,3 +195,176 @@ class TestInvokeStructured:
         llm = FakeLLM(parsed=None, raw=None, direct_content="")
         with pytest.raises(LLMMalformedResponseError):
             invoke_structured(llm, dict, "prompt")
+
+
+class TestStructuredJsonAndGroqFailover:
+    def test_strips_think_tags_and_markdown_fences_before_pydantic_validation(self):
+        from backend.observability.telemetry import _parse_structured_json
+        from backend.schemas.routing import RoutingDecision, TaskType
+
+        raw_with_think = (
+            "<think>Checking {braces: invalid} and reasoning carefully...</think>\n"
+            "Sure, here is the structured decision:\n"
+            "```json\n"
+            '{"task_type": "BUG_FIX", "requires_planning": true, '
+            '"requires_knowledge": true, "reasoning": "Needs multi-file context."}\n'
+            "```\n"
+        )
+        parsed = _parse_structured_json(raw_with_think, RoutingDecision)
+        assert isinstance(parsed, RoutingDecision)
+        assert parsed.task_type == TaskType.BUG_FIX
+        assert parsed.requires_planning is True
+
+    def test_classifies_http_400_json_validate_failed_as_malformed_response(self):
+        from backend.services.errors import classify_llm_exception, is_fallback_eligible
+
+        class Groq400Error(Exception):
+            status_code = 400
+
+        err = Groq400Error(
+            "Error code: 400 - {'error': {'message': 'Failed to validate JSON. "
+            "Please adjust your prompt.', 'type': 'invalid_request_error', "
+            "'code': 'json_validate_failed', 'failed_generation': ''}}"
+        )
+        classified = classify_llm_exception(err, provider="groq")
+        assert isinstance(classified, LLMMalformedResponseError)
+        assert is_fallback_eligible(classified) is True
+
+    def test_groq_default_model_and_developer_json_mode_fallback(self):
+        from backend.schemas.developer import DeveloperResult, FileChange
+        import backend.services.llm as llm_mod
+
+        assert llm_mod._DEFAULT_MODELS["groq"] == "openai/gpt-oss-120b"
+
+        expected = DeveloperResult(
+            summary="Fixed currency rounding",
+            changes=[
+                FileChange(
+                    file_path="ledger/currency.py",
+                    change_type="MODIFY",
+                    content="def convert(): pass",
+                    reason="Uses Decimal ROUND_HALF_UP.",
+                )
+            ],
+            requires_testing=True,
+            notes=["Verified rounding"],
+        )
+
+        class FakeGroqDevLLM:
+            _provider = "groq"
+            model = "openai/gpt-oss-120b"
+
+            def __init__(self):
+                self.methods_seen = []
+                self.direct_prompts = []
+
+            def with_structured_output(self, schema, **kwargs):
+                self.methods_seen.append(kwargs.get("method"))
+
+                class _FailStrict:
+                    def invoke(self_inner, prompt):
+                        raise RuntimeError(
+                            "Error code: 400 - {'code': 'json_validate_failed', "
+                            "'message': 'Failed to validate JSON.'}"
+                        )
+
+                return _FailStrict()
+
+            def invoke(self, prompt):
+                self.direct_prompts.append(prompt)
+                return SimpleNamespace(
+                    content=(
+                        "<think>Drafting DeveloperResult JSON</think>\n"
+                        "```json\n"
+                        + expected.model_dump_json()
+                        + "\n```"
+                    ),
+                    usage_metadata={"input_tokens": 120, "output_tokens": 45, "total_tokens": 165},
+                )
+
+        groq_llm = FakeGroqDevLLM()
+        result = invoke_structured(groq_llm, DeveloperResult, "Fix rounding")
+        assert isinstance(result, DeveloperResult)
+        assert result.summary == "Fixed currency rounding"
+        assert groq_llm.methods_seen == ["json_schema", "json_mode"]
+        assert len(groq_llm.direct_prompts) == 1
+
+    def test_empty_completion_with_finish_reason_length_logs_diagnostics_and_fails_over(self, monkeypatch, caplog):
+        import logging
+        from backend.schemas.routing import RoutingDecision, TaskType
+        import backend.services.llm as llm_mod
+
+        class LengthTruncatedNvidiaLLM:
+            _provider = "nvidia"
+            model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+
+            def with_structured_output(self, schema, **kwargs):
+                raise NotImplementedError()
+
+            def bind(self, **kwargs):
+                return SimpleNamespace(
+                    invoke=lambda prompt: SimpleNamespace(
+                        content="",
+                        response_metadata={"finish_reason": "length"},
+                        usage_metadata={"output_tokens": 1024},
+                        additional_kwargs={"reasoning_content": "long reasoning trace..."},
+                    )
+                )
+
+            def invoke(self, prompt):
+                return SimpleNamespace(
+                    content="",
+                    response_metadata={"finish_reason": "length"},
+                    usage_metadata={"output_tokens": 1024},
+                    additional_kwargs={"reasoning_content": "long reasoning trace..."},
+                )
+
+        recovered = RoutingDecision(
+            task_type=TaskType.BUG_FIX,
+            requires_planning=True,
+            requires_knowledge=True,
+            reasoning="Recovered on fallback.",
+        )
+
+        class WorkingFallbackLLM:
+            _provider = "groq"
+            model = "openai/gpt-oss-120b"
+
+            def with_structured_output(self, schema, **kwargs):
+                return SimpleNamespace(
+                    invoke=lambda p: {"raw": SimpleNamespace(content="{}"), "parsed": recovered, "parsing_error": None}
+                )
+
+        monkeypatch.setattr(llm_mod, "get_fallback_provider", lambda primary=None, exclude=None: "groq")
+        monkeypatch.setattr(llm_mod, "get_llm", lambda provider=None, timeout=None, model=None: WorkingFallbackLLM())
+
+        with caplog.at_level(logging.WARNING):
+            res = invoke_structured(LengthTruncatedNvidiaLLM(), RoutingDecision, "Route task")
+
+        assert res.task_type == TaskType.BUG_FIX
+        assert any("finish_reason=length" in r.message and "has_reasoning_content=True" in r.message for r in caplog.records)
+
+    def test_get_llm_sets_headroom_max_tokens_and_groq_reasoning_effort(self, monkeypatch):
+        from unittest.mock import MagicMock
+        import backend.services.llm as llm_mod
+
+        monkeypatch.setenv("NVIDIA_API_KEY", "nv-test")
+        monkeypatch.setenv("GROQ_API_KEY", "gq-test")
+        monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+
+        fake_nvidia = MagicMock()
+        fake_groq = MagicMock()
+        fake_groq.model_fields = {"reasoning_effort": True}
+        with pytest.MonkeyPatch.context() as mp:
+            import langchain_nvidia_ai_endpoints
+            import langchain_groq
+
+            mp.setattr(langchain_nvidia_ai_endpoints, "ChatNVIDIA", fake_nvidia)
+            mp.setattr(langchain_groq, "ChatGroq", fake_groq)
+            llm_mod.get_llm(provider="nvidia")
+            llm_mod.get_llm(provider="groq")
+
+        assert fake_nvidia.call_args.kwargs["max_tokens"] == 8192
+        assert fake_groq.call_args.kwargs["model"] == "openai/gpt-oss-120b"
+        assert fake_groq.call_args.kwargs["max_tokens"] == 8192
+        assert fake_groq.call_args.kwargs["reasoning_effort"] == "low"

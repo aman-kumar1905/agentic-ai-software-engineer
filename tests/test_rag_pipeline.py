@@ -457,3 +457,99 @@ def test_existing_hitl_qa_approval_integrity():
     qa_res = StructuredQAJudge.evaluate(checks)
     assert qa_res.status == "FAIL"
     assert qa_res.failure_category == "TEST_FAILURE"
+
+
+def test_knowledge_node_hydrates_missing_referenced_file_and_updates_evaluation(tmp_path):
+    """When top-k retrieval returns PARTIAL missing an explicitly referenced file,
+    knowledge_node rewrites the query and deterministically hydrates that file so
+    rag_evaluation upgrades to RELEVANT."""
+    from types import SimpleNamespace
+    from backend.graph.nodes import knowledge_node
+    from backend.schemas.knowledge import KnowledgeAnswer
+
+    ws = tmp_path / "workspace" / "org-1" / "proj-1"
+    (ws / "ledger").mkdir(parents=True)
+    service_file = ws / "ledger" / "service.py"
+    service_file.write_text("def transfer():\n    return True\n", encoding="utf-8")
+    currency_file = ws / "ledger" / "currency.py"
+    currency_file.write_text("def convert_amount(amount):\n    return amount\n", encoding="utf-8")
+
+    service_chunk = CodeChunk(
+        file_path="ledger/service.py",
+        chunk_type="function",
+        symbol_name="transfer",
+        content="def transfer():\n    return True",
+        start_line=1,
+        end_line=2,
+    )
+
+    state = {
+        "run_id": "run_rag_hydrate",
+        "organization_id": "org-1",
+        "project_id": "proj-1",
+        "user_message": "Fix bug in ledger/currency.py and ledger/service.py",
+    }
+
+    fake_knowledge = KnowledgeAnswer(
+        answer="Service uses transfer.",
+        sources=["ledger/service.py"],
+        sufficient_context=True,
+    )
+
+    with patch("backend.graph.nodes._resolve_project_path", return_value=ws), \
+         patch("backend.graph.nodes.check_cancelled"), \
+         patch("backend.graph.nodes.mark_activity"), \
+         patch("backend.graph.nodes.answer_from_project", return_value=fake_knowledge), \
+         patch(
+             "backend.indexer.retriever.HybridRetriever.retrieve",
+             return_value=[SimpleNamespace(chunk=service_chunk, score=0.9)],
+         ):
+        out = knowledge_node(state)
+
+    retrieved_files = {c.file_path for c in out["repo_context"]}
+    assert "ledger/service.py" in retrieved_files
+    assert "ledger/currency.py" in retrieved_files
+    assert out["rag_evaluation"].status == "RELEVANT"
+    assert out["rag_evaluation"].confidence == 0.92
+    assert out["rag_telemetry"].retrieval_attempt == 2
+    assert out["rag_telemetry"].query_rewrite is not None
+
+
+def test_knowledge_node_hydration_rejects_traversal_and_protected_paths(tmp_path):
+    """Explicit references to traversal paths or protected paths are strictly blocked."""
+    from backend.graph.nodes import _hydrate_missing_referenced_files
+    from backend.indexer.ast_chunker import chunk_file
+
+    root = tmp_path / "repo"
+    (root / "ledger").mkdir(parents=True)
+    (root / "auth").mkdir(parents=True)
+    (root / "secrets").mkdir(parents=True)
+
+    outside_secret = tmp_path / "outside.py"
+    outside_secret.write_text("API_KEY = 'secret'\n", encoding="utf-8")
+    (root / ".env").write_text("SECRET=123\n", encoding="utf-8")
+    (root / "auth" / "tokens.py").write_text("TOKEN = 'abc'\n", encoding="utf-8")
+    (root / "secrets" / "keys.py").write_text("KEY = 'xyz'\n", encoding="utf-8")
+    safe_file = root / "ledger" / "ok.py"
+    safe_file.write_text("def ok():\n    return 1\n", encoding="utf-8")
+
+    chunks, scores = _hydrate_missing_referenced_files(
+        project_path=root,
+        candidate_refs=[
+            "../outside.py",
+            "../../.env",
+            ".env",
+            ".env.local",
+            "auth/tokens.py",
+            "secrets/keys.py",
+            "ledger/ok.py",
+        ],
+        repo_context=[],
+        scores=[],
+        all_chunks=[],
+        chunk_file_fn=chunk_file,
+    )
+
+    hydrated_paths = [c.file_path for c in chunks]
+    assert hydrated_paths == ["ledger/ok.py"]
+    assert scores == [1.0]

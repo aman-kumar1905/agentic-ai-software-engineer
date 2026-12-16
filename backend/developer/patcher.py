@@ -38,6 +38,82 @@ def strip_markdown_fence(code: str) -> str:
     return code
 
 
+def _line_spans(text: str) -> list[tuple[int, int, int, str]]:
+    """Returns [(start_idx, end_no_nl_idx, end_with_nl_idx, raw_line_no_nl), ...]."""
+    spans: list[tuple[int, int, int, str]] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        end_with_nl = pos + len(line)
+        raw_no_nl = line.rstrip("\r\n")
+        end_no_nl = pos + len(raw_no_nl)
+        spans.append((pos, end_no_nl, end_with_nl, raw_no_nl))
+        pos = end_with_nl
+    return spans
+
+
+def _find_unique_normalized_span(
+    source_content: str, snippet: str, upd: str
+) -> Optional[tuple[int, int]]:
+    """
+    Strictly fail-closed normalized line-matching fallback.
+    Level A: line endings + trailing whitespace normalized.
+    Level B: collapsed internal horizontal whitespace per line (only if Level A finds 0).
+    Returns exact character span (start, end) ONLY if the normalized sequence matches
+    EXACTLY ONCE in `source_content`; returns None on 0 matches or >=2 (ambiguous) matches.
+    """
+    snip_lines = snippet.replace("\r\n", "\n").splitlines()
+    while snip_lines and not snip_lines[0].strip():
+        snip_lines.pop(0)
+    while snip_lines and not snip_lines[-1].strip():
+        snip_lines.pop()
+
+    if not snip_lines:
+        return None
+
+    src_spans = _line_spans(source_content)
+    m = len(snip_lines)
+    if len(src_spans) < m:
+        return None
+
+    def _span_indices_for(norm_fn) -> list[int]:
+        target_norm = [norm_fn(line) for line in snip_lines]
+        if not any(target_norm):
+            return []
+        hits: list[int] = []
+        for i in range(len(src_spans) - m + 1):
+            window = [norm_fn(src_spans[i + k][3]) for k in range(m)]
+            if window == target_norm:
+                hits.append(i)
+                if len(hits) > 1:
+                    return hits
+        return hits
+
+    # Level A: line-ending & trailing-whitespace normalization
+    hits = _span_indices_for(lambda s: s.rstrip(" \t\r\n"))
+    if len(hits) > 1:
+        return None  # Ambiguous match: strictly fail closed
+    if not hits:
+        # Level B: collapsed internal whitespace (only when Level A found zero)
+        hits = _span_indices_for(lambda s: " ".join(s.split()))
+        if len(hits) != 1:
+            return None
+
+    start_line_idx = hits[0]
+    end_line_idx = start_line_idx + m - 1
+    start_char = src_spans[start_line_idx][0]
+    has_trailing_nl = src_spans[end_line_idx][1] < src_spans[end_line_idx][2]
+    # Preserve EOF newline strictness: if the snippet explicitly ended with a newline
+    # but the final matched line in source_content lacks a trailing newline, reject.
+    if snippet.endswith(("\n", "\r\n")) and not has_trailing_nl:
+        return None
+    end_char = (
+        src_spans[end_line_idx][2]
+        if (has_trailing_nl and upd.endswith(("\n", "\r\n")))
+        else src_spans[end_line_idx][1]
+    )
+    return start_char, end_char
+
+
 class SafePatcher:
     """
     Safely applies patches to code strings and validates the output syntax for Python files.
@@ -48,22 +124,15 @@ class SafePatcher:
         orig = patch.original_code_snippet
         upd = patch.updated_code_snippet
 
-        # An empty original_code_snippet is the full-file-write convention
-        # (developer_node's no-repo-context fallback path constructs
-        # patches this way): updated_code_snippet IS the file's complete
-        # intended content, regardless of whether source_content happens
-        # to already be empty (a genuinely new file) or already match it
-        # (e.g. that same node writes the file directly to disk in the
-        # same call that builds this FilePatch, so a later re-validation -
-        # qa/pipeline.py's check_ast - sees non-empty source_content for
-        # what is still a full-file replacement, not a snippet to find).
-        # Exact-match validation for a real snippet patch (non-empty orig)
-        # below is completely unchanged.
         if not orig:
             applied = upd
+        elif orig in source_content:
+            # Primary path: exact verbatim substring match
+            applied = source_content.replace(orig, upd, 1)
         else:
-            # Check if the target snippet is present in the source code
-            if orig not in source_content:
+            # Strict unique whitespace/line-ending normalized fallback
+            span = _find_unique_normalized_span(source_content, orig, upd)
+            if span is None:
                 return PatchValidationResult(
                     is_valid=False,
                     syntax_errors=[
@@ -71,9 +140,8 @@ class SafePatcher:
                     ],
                     applied_content=None,
                 )
-
-            # Replace the first occurrence cleanly
-            applied = source_content.replace(orig, upd, 1)
+            start_char, end_char = span
+            applied = source_content[:start_char] + upd + source_content[end_char:]
 
         # Validate syntax if the target file is a Python file
         if patch.file_path.lower().endswith(".py"):

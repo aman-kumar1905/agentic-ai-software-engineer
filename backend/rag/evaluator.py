@@ -19,6 +19,18 @@ def extract_potential_filenames(text: str) -> List[str]:
     return list(dict.fromkeys(matches))
 
 
+def extract_missing_referenced_files(missing_context: Optional[List[str]]) -> List[str]:
+    """Extracts explicitly referenced file paths flagged as missing by RetrievalEvaluator."""
+    prefix = "Referenced file not retrieved:"
+    missing_files: List[str] = []
+    for item in missing_context or []:
+        if isinstance(item, str) and item.startswith(prefix):
+            rel = item[len(prefix):].strip()
+            if rel and rel not in missing_files:
+                missing_files.append(rel)
+    return missing_files
+
+
 def extract_potential_symbols(text: str) -> List[str]:
     """Extracts function, method, or class identifiers mentioned in text."""
     # Matches:
@@ -254,8 +266,9 @@ class QueryRewriter:
 
         terms: List[str] = []
 
-        # 1. Prioritize explicit files or symbols mentioned
-        files = extract_potential_filenames(issue_text)
+        # 1. Prioritize explicitly missing referenced files first, then all targets
+        missing_files = extract_missing_referenced_files(missing_context)
+        files = missing_files + [f for f in extract_potential_filenames(issue_text) if f not in missing_files]
         symbols = extract_potential_symbols(issue_text)
         errors = extract_error_messages(issue_text)
 

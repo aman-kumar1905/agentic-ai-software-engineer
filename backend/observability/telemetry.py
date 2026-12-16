@@ -9,8 +9,13 @@ handed back to the caller to merge into the graph state's `metrics` dict.
 """
 
 import contextvars
+import json
+import logging
+import re
 from contextlib import contextmanager
 from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 ZERO_USAGE: Dict[str, Any] = {
     "prompt_tokens": 0,
@@ -198,6 +203,94 @@ def _infer_provider(llm: Any) -> str:
     return (LLM_PROVIDER or "nvidia").lower()
 
 
+def _extract_response_diagnostics(raw_msg: Any) -> Dict[str, Any]:
+    """Extracts non-secret diagnostic metadata for empty/malformed completions."""
+    resp_meta = getattr(raw_msg, "response_metadata", None)
+    add_kwargs = getattr(raw_msg, "additional_kwargs", None)
+    usage_meta = getattr(raw_msg, "usage_metadata", None)
+
+    finish_reason = None
+    completion_tokens = None
+    has_reasoning_content = False
+
+    if isinstance(resp_meta, dict):
+        finish_reason = resp_meta.get("finish_reason") or resp_meta.get("stop_reason")
+        tu = resp_meta.get("token_usage") or resp_meta.get("usage")
+        if isinstance(tu, dict):
+            completion_tokens = tu.get("completion_tokens") or tu.get("output_tokens")
+
+    if completion_tokens is None and isinstance(usage_meta, dict):
+        completion_tokens = usage_meta.get("output_tokens") or usage_meta.get("completion_tokens")
+
+    if isinstance(add_kwargs, dict):
+        rc = add_kwargs.get("reasoning_content")
+        has_reasoning_content = bool(isinstance(rc, str) and rc.strip())
+
+    return {
+        "finish_reason": finish_reason,
+        "completion_tokens": completion_tokens,
+        "has_reasoning_content": has_reasoning_content,
+    }
+
+
+def _strip_reasoning_and_fences(text: str) -> str:
+    """Strips <think>...</think> reasoning blocks before JSON extraction."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<think>[\s\S]*?(?=\{|```)", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip()
+
+
+def _parse_structured_json(raw_text: str, schema: Any) -> Any:
+    """
+    Strips <think> blocks and markdown code fences, extracts valid JSON object
+    spans with json.JSONDecoder.raw_decode, and validates via `schema`.
+    """
+    if not raw_text or not raw_text.strip():
+        raise ValueError("Empty LLM completion body")
+
+    cleaned = _strip_reasoning_and_fences(raw_text)
+    candidates: list[str] = []
+
+    for block in re.findall(r"```(?:json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE):
+        stripped = block.strip()
+        if stripped:
+            candidates.append(stripped)
+
+    decoder = json.JSONDecoder()
+    for source in (cleaned, raw_text):
+        idx = 0
+        while idx < len(source):
+            brace = source.find("{", idx)
+            if brace == -1:
+                break
+            try:
+                obj, end_idx = decoder.raw_decode(source, brace)
+                if isinstance(obj, dict):
+                    candidates.append(source[brace:end_idx])
+            except json.JSONDecodeError:
+                pass
+            idx = brace + 1
+
+    last_err: Optional[Exception] = None
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            if hasattr(schema, "model_validate_json"):
+                return schema.model_validate_json(cand)
+            return json.loads(cand)
+        except Exception as err:
+            last_err = err
+
+    if last_err is not None:
+        raise last_err
+    raise ValueError("No valid JSON object found in structured completion")
+
+
 def _invoke_nvidia_single_format_structured(llm: Any, schema: Any, prompt: str) -> Any:
     """
     Single-round-trip structured-output attempt for NVIDIA-hosted models.
@@ -245,12 +338,23 @@ def _invoke_nvidia_single_format_structured(llm: Any, schema: Any, prompt: str) 
     # reported back as None, same as any other unusable completion.
     raw = llm.bind(guided_json=guided_schema).invoke(prompt)
     if not raw.content or not raw.content.strip():
-        return None
-    match = re.search(r"\{.*\}", raw.content, re.DOTALL)
-    if not match:
+        diag = _extract_response_diagnostics(raw)
+        logger.warning(
+            "[LLM] Empty NVIDIA guided_json completion for %s: finish_reason=%s completion_tokens=%s has_reasoning_content=%s",
+            getattr(schema, "__name__", str(schema)),
+            diag["finish_reason"],
+            diag["completion_tokens"],
+            diag["has_reasoning_content"],
+        )
         return None
     try:
-        return schema.model_validate_json(match.group(0))
+        parsed = _parse_structured_json(raw.content, schema)
+        model = getattr(llm, "model", None) or getattr(llm, "model_name", "unknown")
+        collector = _current_usage.get()
+        if collector is not None:
+            call_usage = extract_usage(raw, model)
+            collector.update(merge_usage(collector, call_usage))
+        return parsed
     except Exception:
         return None
 
@@ -332,7 +436,46 @@ def _invoke_single_provider(llm: Any, schema: Any, prompt: str) -> Any:
                     structured = llm.with_structured_output(schema, include_raw=True)
                 result = structured.invoke(prompt)
             except (NotImplementedError, Exception) as inner_exc:
-                if "guided_json" in str(inner_exc) or "[400]" in str(inner_exc):
+                err_lower = str(inner_exc).lower()
+                groq_json_schema_fallback = is_groq_hosted_model and (
+                    "json_validate_failed" in err_lower
+                    or "failed to validate json" in err_lower
+                    or "json_schema" in err_lower
+                    or "response_format" in err_lower
+                    or "does not support" in err_lower
+                )
+                if groq_json_schema_fallback:
+                    schema_doc = schema.model_json_schema() if hasattr(schema, "model_json_schema") else str(schema)
+                    json_prompt = (
+                        f"{prompt}\n\nRespond ONLY with a valid JSON object matching this schema "
+                        f"(no markdown, no explanation):\n{json.dumps(schema_doc)}"
+                    )
+                    try:
+                        json_mode_runnable = llm.with_structured_output(
+                            schema, method="json_mode", include_raw=True
+                        )
+                        result = json_mode_runnable.invoke(json_prompt)
+                    except Exception as jm_exc:
+                        if "tool choice is none" in str(jm_exc).lower():
+                            try:
+                                fc_runnable = llm.with_structured_output(
+                                    schema, method="function_calling", include_raw=True
+                                )
+                                result = fc_runnable.invoke(prompt)
+                            except Exception:
+                                result = None
+                        if result is None:
+                            raw_groq = llm.invoke(json_prompt)
+                            model = getattr(llm, "model", None) or getattr(llm, "model_name", "unknown")
+                            collector = _current_usage.get()
+                            if collector is not None:
+                                call_usage = extract_usage(raw_groq, model)
+                                collector.update(merge_usage(collector, call_usage))
+                            if raw_groq.content and raw_groq.content.strip():
+                                parsed_groq = _parse_structured_json(raw_groq.content, schema)
+                                print(f"[LLM] Response received in {time.time()-t0:.2f}s", flush=True)
+                                return parsed_groq
+                elif "guided_json" in str(inner_exc) or "[400]" in str(inner_exc):
                     pass
                 elif isinstance(inner_exc, NotImplementedError):
                     if is_nvidia_hosted_model:
@@ -365,6 +508,20 @@ def _invoke_single_provider(llm: Any, schema: Any, prompt: str) -> Any:
 
             if isinstance(result, dict):
                 if result.get("parsing_error") is not None:
+                    raw_msg = result.get("raw")
+                    raw_text = getattr(raw_msg, "content", None)
+                    if isinstance(raw_text, str) and raw_text.strip():
+                        try:
+                            parsed_clean = _parse_structured_json(raw_text, schema)
+                            model = getattr(llm, "model", None) or getattr(llm, "model_name", "unknown")
+                            collector = _current_usage.get()
+                            if collector is not None:
+                                call_usage = extract_usage(raw_msg, model)
+                                collector.update(merge_usage(collector, call_usage))
+                            print(f"[LLM] Response received in {time.time()-t0:.2f}s", flush=True)
+                            return parsed_clean
+                        except Exception:
+                            pass
                     raise result["parsing_error"]
                 if result.get("parsed") is not None:
                     raw = result.get("raw")
@@ -381,36 +538,44 @@ def _invoke_single_provider(llm: Any, schema: Any, prompt: str) -> Any:
                 return result
 
             # Direct fallback if with_structured_output produced None or failed
-            raw = llm.invoke(prompt)
+            direct_prompt = prompt
+            if is_groq_hosted_model and hasattr(schema, "model_json_schema"):
+                direct_prompt = (
+                    f"{prompt}\n\nRespond ONLY with a valid JSON object matching this schema:\n"
+                    f"{json.dumps(schema.model_json_schema())}"
+                )
+            raw = llm.invoke(direct_prompt)
             model = getattr(llm, "model", None) or getattr(llm, "model_name", "unknown")
             collector = _current_usage.get()
             if collector is not None:
                 call_usage = extract_usage(raw, model)
                 collector.update(merge_usage(collector, call_usage))
 
-            # A genuinely empty completion body is never meaningfully
-            # parseable - detected here, before any parsing is attempted,
-            # rather than let it fall through the regex match (which
-            # simply won't match) and the "convert to JSON" re-prompt
-            # below into model_validate_json("") at the bottom, which
-            # raises a Pydantic ValidationError that would otherwise be a
-            # misleading way to discover the same fact. Raising the
-            # correctly-classified, retryable error immediately also
-            # skips a second, near-certain-to-fail LLM call (the re-prompt
-            # asking the model to "convert" nothing into JSON).
             if not raw.content or not raw.content.strip():
+                diag = _extract_response_diagnostics(raw)
+                eff_provider = _infer_provider(llm)
+                logger.warning(
+                    "[LLM] Empty completion for %s on %s/%s: finish_reason=%s completion_tokens=%s has_reasoning_content=%s",
+                    schema_name,
+                    eff_provider,
+                    model_name,
+                    diag["finish_reason"],
+                    diag["completion_tokens"],
+                    diag["has_reasoning_content"],
+                )
                 raise LLMMalformedResponseError(
-                    f"LLM returned an empty completion for structured output ({schema_name})",
-                    provider=_infer_provider(llm),
+                    f"LLM returned an empty completion for structured output ({schema_name}) "
+                    f"[finish_reason={diag['finish_reason']}, completion_tokens={diag['completion_tokens']}, "
+                    f"has_reasoning_content={diag['has_reasoning_content']}]",
+                    provider=eff_provider,
                 )
 
-            match = re.search(r"\{.*\}", raw.content, re.DOTALL)
-            if match and hasattr(schema, "model_validate_json"):
-                try:
-                    print(f"[LLM] Response received in {time.time()-t0:.2f}s", flush=True)
-                    return schema.model_validate_json(match.group(0))
-                except Exception:
-                    pass
+            try:
+                parsed = _parse_structured_json(raw.content, schema)
+                print(f"[LLM] Response received in {time.time()-t0:.2f}s", flush=True)
+                return parsed
+            except Exception:
+                pass
 
             # Re-prompt model to extract strict JSON if output was free-form markdown
             schema_doc = schema.model_json_schema() if hasattr(schema, "model_json_schema") else str(schema)
@@ -419,13 +584,13 @@ def _invoke_single_provider(llm: Any, schema: Any, prompt: str) -> Any:
                 f"Input text:\n{raw.content}\n\nReturn ONLY the JSON object, no markdown, no explanation."
             )
             conv_res = llm.invoke(conv_prompt)
-            conv_match = re.search(r"\{.*\}", conv_res.content, re.DOTALL)
             print(f"[LLM] Response received in {time.time()-t0:.2f}s", flush=True)
-            if conv_match and hasattr(schema, "model_validate_json"):
-                return schema.model_validate_json(conv_match.group(0))
-            if hasattr(schema, "model_validate_json"):
-                return schema.model_validate_json(conv_res.content)
-            return conv_res.content
+            try:
+                return _parse_structured_json(conv_res.content, schema)
+            except Exception:
+                if hasattr(schema, "model_validate_json"):
+                    return schema.model_validate_json(conv_res.content)
+                return conv_res.content
 
         except Exception as e:
             # Fast fail on non-retriable exceptions, and on malformed
@@ -579,6 +744,7 @@ def invoke_structured(
         LLMTimeoutError,
         LLMRateLimitError,
         LLMMalformedResponseError,
+        LLMInvalidRequestError,
     )
     from backend.services.llm import get_llm, get_fallback_provider
     from backend.observability.collector import telemetry_collector
@@ -723,6 +889,36 @@ def invoke_structured(
                 f"{type(classified_fallback).__name__}.",
                 flush=True,
             )
+
+            # If Groq's default openai/gpt-oss-120b hits empty completion or
+            # schema issues, retry once with permitted qwen/qwen3.8-27b on Groq.
+            if (
+                fallback_provider == "groq"
+                and fallback_model == "openai/gpt-oss-120b"
+                and isinstance(classified_fallback, (LLMMalformedResponseError, LLMInvalidRequestError))
+            ):
+                secondary_groq_model = "qwen/qwen3.8-27b"
+                try:
+                    qwen_llm = get_llm(provider="groq", model=secondary_groq_model)
+                    t_qwen = time.time()
+                    qwen_result = _dispatch_invoke(qwen_llm, schema, prompt)
+                    fallback_chain.append(f"groq:{secondary_groq_model}")
+                    _record_llm_call_metadata(
+                        provider="groq",
+                        model=secondary_groq_model,
+                        latency_ms=(time.time() - t0) * 1000.0,
+                        fallback_triggered=True,
+                        fallback_chain=fallback_chain,
+                        attempt_count=3,
+                    )
+                    print(
+                        f"[LLM] Groq secondary model '{secondary_groq_model}' succeeded in {time.time()-t_qwen:.2f}s.",
+                        flush=True,
+                    )
+                    return qwen_result
+                except Exception as qwen_exc:
+                    classified_fallback = classify_llm_exception(qwen_exc, provider="groq")
+                    classified_fallback.elapsed_ms = (time.time() - t1) * 1000.0
 
             # Bounded escape hatch, rate-limit only: a rate-limited fallback
             # is known-exhausted for this invocation (retrying IT would just

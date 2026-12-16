@@ -144,6 +144,16 @@ def generate_revision_patches(
             )
         history_str = "\n".join(h_lines)
 
+    from backend.graph.nodes import _build_verbatim_target_files_section
+    from backend.vcs.workspace_paths import resolve_workspace_path
+
+    project_path = resolve_workspace_path(organization_id, project_id)
+    verbatim_section = _build_verbatim_target_files_section(
+        project_path=project_path,
+        chunks=repo_context,
+        extra_text=f"{user_request}\n{error_analysis.error_traceback or ''}",
+    )
+
     prompt = f"""
 You are the Revision Agent Patch Generator.
 Your task is to generate precise, surgical code patches to resolve test failures and execution errors.
@@ -165,8 +175,10 @@ PREVIOUS ATTEMPTS:
 
 REPOSITORY CONTEXT:
 {context_str}
+{verbatim_section}
 
 Generate precise FilePatch objects replacing the broken snippet with the corrected snippet.
+Copy original_code_snippet CHARACTER-FOR-CHARACTER from VERBATIM TARGET FILE CONTENTS above (no markdown fences), OR set original_code_snippet="" and provide the complete updated file content in updated_code_snippet.
 """
     llm = get_llm()
     patch_result = invoke_structured(llm, PatchResponse, prompt)

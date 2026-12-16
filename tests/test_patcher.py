@@ -141,3 +141,50 @@ def test_markdown_fence_stripping():
     assert "```python" not in res.applied_content
     assert res.applied_content.strip() == "def calculate_total(numbers: list) -> int:\n    return sum(numbers)"
 
+
+def test_safepatcher_unique_whitespace_normalized_match_succeeds():
+    """CRLF / trailing-space / internal-space drift applies ONLY when uniquely matched."""
+    source = "def convert(x):\r\n    raw = x * 2   \r\n    return int(raw)\r\n"
+    patch = FilePatch(
+        file_path="calc.py",
+        original_code_snippet="raw = x * 2\nreturn int(raw)\n",
+        updated_code_snippet="    return round(x * 2, 2)\n",
+        explanation="Use unique normalized span.",
+    )
+    res = SafePatcher.apply_patch(source, patch)
+    assert res.is_valid is True
+    assert "return round(x * 2, 2)" in res.applied_content
+    assert "int(raw)" not in res.applied_content
+
+
+def test_safepatcher_ambiguous_or_missing_normalized_match_fails_closed():
+    """Ambiguous normalized matches (2+) or 0 matches must strictly fail closed."""
+    source = (
+        "def f1():\n"
+        "    val = compute(1)  \n"
+        "    return val\n"
+        "def f2():\n"
+        "    val = compute(1)\t\n"
+        "    return val\n"
+    )
+    ambiguous = FilePatch(
+        file_path="dup.py",
+        original_code_snippet="    val = compute(1)\n    return val\n",
+        updated_code_snippet="    return compute(2)\n",
+        explanation="Ambiguous match must fail closed.",
+    )
+    res_ambig = SafePatcher.apply_patch(source, ambiguous)
+    assert res_ambig.is_valid is False
+    assert res_ambig.applied_content is None
+    assert "Target original snippet not found" in res_ambig.syntax_errors[0]
+
+    missing = FilePatch(
+        file_path="dup.py",
+        original_code_snippet="    val = nonexistent(99)",
+        updated_code_snippet="    return 0",
+        explanation="Missing snippet must fail closed.",
+    )
+    res_miss = SafePatcher.apply_patch(source, missing)
+    assert res_miss.is_valid is False
+    assert "Target original snippet not found" in res_miss.syntax_errors[0]
+
