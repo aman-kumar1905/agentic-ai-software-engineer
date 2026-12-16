@@ -341,10 +341,11 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
     tasks = json.loads(tasks_path.read_text(encoding="utf-8"))
 
     tmp_root = Path(tempfile.mkdtemp(prefix="agy_bench_pipeline_"))
-    prev_env = {k: os.environ.get(k) for k in ("AUTH_MODE", "ENVIRONMENT", "SANDBOX_EXECUTION_BACKEND", "TELEMETRY_DB_PATH", "CHECKPOINT_DB_PATH", "NVIDIA_API_KEY")}
+    prev_env = {k: os.environ.get(k) for k in ("AUTH_MODE", "ENVIRONMENT", "SANDBOX_EXECUTION_BACKEND", "DEMO_SANDBOX_MODE", "TELEMETRY_DB_PATH", "CHECKPOINT_DB_PATH", "NVIDIA_API_KEY")}
     os.environ["AUTH_MODE"] = "development"
     os.environ["ENVIRONMENT"] = "development"
-    os.environ["SANDBOX_EXECUTION_BACKEND"] = "local"
+    os.environ["DEMO_SANDBOX_MODE"] = "true"
+    os.environ["SANDBOX_EXECUTION_BACKEND"] = ""
     if mode == "offline" and not os.environ.get("NVIDIA_API_KEY"):
         os.environ["NVIDIA_API_KEY"] = "bench-offline-key"
 
@@ -352,6 +353,7 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
     try:
         from backend.graph.runner import AgentRunner
         from backend.observability.store import TelemetryStore
+        from backend.sandbox.runner import authorize_demo_workspace, revoke_demo_workspace
         from backend.vcs.workspace_lock import WorkspaceLockManager
 
         os.chdir(tmp_root)
@@ -376,12 +378,22 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
                 proj_id = f"{task['demo_repo']}-{idx}"
                 ws_dest = tmp_root / "workspace" / org_id / proj_id
                 _init_git_copy(REPO_ROOT / "demo_repos" / task["demo_repo"], ws_dest)
+                authorize_demo_workspace(str(ws_dest))
 
                 run_id = f"bench_{task['task_id']}"
                 t0 = time.perf_counter()
 
-                if mode == "offline":
-                    with _offline_task_patches(task, ws_dest):
+                try:
+                    if mode == "offline":
+                        with _offline_task_patches(task, ws_dest):
+                            status_resp = runner.start_run(
+                                run_id=run_id,
+                                user_message=task["prompt"],
+                                project_id=proj_id,
+                                organization_id=org_id,
+                                user_id="bench-user",
+                            )
+                    else:
                         status_resp = runner.start_run(
                             run_id=run_id,
                             user_message=task["prompt"],
@@ -389,14 +401,8 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
                             organization_id=org_id,
                             user_id="bench-user",
                         )
-                else:
-                    status_resp = runner.start_run(
-                        run_id=run_id,
-                        user_message=task["prompt"],
-                        project_id=proj_id,
-                        organization_id=org_id,
-                        user_id="bench-user",
-                    )
+                finally:
+                    revoke_demo_workspace(str(ws_dest))
 
                 elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 latencies.append(elapsed_ms)
