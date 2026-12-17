@@ -574,12 +574,15 @@ class TestWatchdogAsyncLoop:
     async def test_watchdog_loop_resilient_to_exceptions(self, clean_state):
         watchdog = StuckRunWatchdog(store=clean_state)
         call_count = 0
+        loop = asyncio.get_running_loop()
+        second_call = asyncio.Event()
 
         def flaky_check():
             nonlocal call_count
             call_count += 1
             if call_count == 1:
                 raise RuntimeError("simulated transient database lock")
+            loop.call_soon_threadsafe(second_call.set)
             return []
 
         watchdog.check_once = flaky_check
@@ -588,7 +591,7 @@ class TestWatchdogAsyncLoop:
         task = asyncio.create_task(
             watchdog.run_loop(stop_event, interval_seconds=0.02)
         )
-        await asyncio.sleep(0.06)
+        await asyncio.wait_for(second_call.wait(), timeout=2.0)
         stop_event.set()
         await asyncio.wait_for(task, timeout=1.0)
 

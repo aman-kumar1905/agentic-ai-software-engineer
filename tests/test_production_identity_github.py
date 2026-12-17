@@ -457,15 +457,47 @@ class TestPRPublishingPipeline:
         assert resp.status_code == 409
         assert "Cannot publish PR" in resp.text
 
-    def test_sha256_approval_binding_remains_mandatory(self):
+    def test_sha256_approval_binding_remains_mandatory(self, tmp_path, monkeypatch):
         """Verify that a run with a patch hash mismatch cannot publish a PR."""
+        import subprocess
+        import time
+
+        proj_dir = tmp_path / "workspace" / "default-org" / "hitl-sha-proj"
+        (proj_dir / "src").mkdir(parents=True, exist_ok=True)
+        (proj_dir / "src" / "main.py").write_text("def run(): return False\n", encoding="utf-8")
+        subprocess.run(["git", "init"], cwd=proj_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=proj_dir, capture_output=True, check=True)
+        subprocess.run(["git", "config", "user.name", "Test User"], cwd=proj_dir, capture_output=True, check=True)
+        subprocess.run(["git", "add", "."], cwd=proj_dir, capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=proj_dir, capture_output=True, check=True)
+        monkeypatch.chdir(tmp_path)
+
         runner = AgentRunner()
         app = create_app(runner=runner)
         client = TestClient(app)
 
-        # Start a run
-        create_resp = client.post("/api/v1/runs", json={"user_message": "Fix bug"})
+        # Start a run against the isolated git workspace
+        create_resp = client.post(
+            "/api/v1/runs",
+            json={"user_message": "Fix bug", "project_id": "hitl-sha-proj"},
+        )
+        assert create_resp.status_code == 202
         run_id = create_resp.json()["run_id"]
+
+        # Wait deterministically for WAITING_APPROVAL (surface actual status/error if failed)
+        status_payload = None
+        for _ in range(40):
+            get_resp = client.get(f"/api/v1/runs/{run_id}")
+            assert get_resp.status_code == 200
+            status_payload = get_resp.json()
+            if status_payload["status"] != "RUNNING":
+                break
+            time.sleep(0.05)
+        assert status_payload is not None
+        assert status_payload["status"] == "WAITING_APPROVAL", (
+            f"Expected WAITING_APPROVAL, got {status_payload['status']} "
+            f"(error_summary={status_payload.get('error_summary')})"
+        )
 
         # Resume with incorrect hash -> triggers PATCH_HASH_MISMATCH
         resume_resp = client.post(
