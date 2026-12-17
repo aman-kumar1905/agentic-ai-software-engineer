@@ -2,27 +2,23 @@ services:
   - type: web
     name: agentic-ai-software-engineer
     runtime: python
-    plan: starter
+    plan: free
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
     startCommand: uvicorn backend.api.app:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
     autoDeploy: true
-    # Render's native (non-Docker) Python runtime checks out the repo to
-    # /opt/render/project/src and runs both buildCommand and startCommand
-    # from there - the app never os.chdir()s, and every durable store
-    # (backend/observability/store.py, backend/graph/runner.py,
-    # backend/security/idempotency.py) resolves "workspace/..." as a
-    # relative path against that same directory. Mounting the disk exactly
-    # there, rather than at some other absolute path, is what makes
-    # checkpoints.db, telemetry.db, and idempotency.db survive a restart
-    # or redeploy instead of resetting to an empty ephemeral directory.
-    disk:
-      name: agent-workspace
-      mountPath: /opt/render/project/src/workspace
-      sizeGB: 1
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
+      # Writable ephemeral SQLite paths for Render Free Tier (no persistent disk).
+      - key: CHECKPOINT_DB_PATH
+        value: /tmp/agentic_workspace/checkpoints.db
+      - key: TELEMETRY_DB_PATH
+        value: /tmp/agentic_workspace/telemetry.db
+      - key: REPOSITORIES_DB_PATH
+        value: /tmp/agentic_workspace/repositories.db
+      - key: IDEMPOTENCY_DB_PATH
+        value: /tmp/agentic_workspace/idempotency.db
       # Without this, TenantManager defaults to development mode and
       # dev_auth_fallback=True, meaning bare X-User-ID/X-Organization-ID
       # headers - or no headers at all - resolve to a real identity

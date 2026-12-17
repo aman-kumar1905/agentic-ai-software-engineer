@@ -35,6 +35,18 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
+def _ensure_default_test_llm_key(monkeypatch):
+    """
+    Provides a test-safe dummy NVIDIA_API_KEY when running in clean CI environments
+    without .env so tests mocking invoke_structured() do not fail in get_llm() ->
+    validate_config(). Tests verifying missing-key fail-closed behavior explicitly
+    delete or clear env vars via monkeypatch/patch.dict.
+    """
+    if not os.environ.get("NVIDIA_API_KEY"):
+        monkeypatch.setenv("NVIDIA_API_KEY", "test-ci-nvidia-key")
+
+
+@pytest.fixture(autouse=True)
 def _reset_nvidia_resilience_state(monkeypatch):
     """
     backend/services/nvidia_resilience.py's concurrency semaphore and

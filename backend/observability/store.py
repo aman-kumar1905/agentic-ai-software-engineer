@@ -69,6 +69,9 @@ class TelemetryStore:
         else:
             self.db_path = db_path
 
+        if self.db_path != ":memory:":
+            Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+
         # RLock, not Lock: get_quality_analytics() calls get_rag_analytics()
         # while still holding the lock, which would self-deadlock a plain Lock.
         self._lock = threading.RLock()
