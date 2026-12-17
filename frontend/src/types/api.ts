@@ -211,9 +211,17 @@ export interface HealthCheckResponse {
 }
 
 export interface ReadinessCheckResponse {
+  status?: string;
   is_ready: boolean;
-  timestamp: string;
+  timestamp?: string;
   components?: Record<string, any>;
+  sandbox_backend?: {
+    backend?: string;
+    available?: boolean;
+    demo_sandbox_mode?: boolean;
+    ready?: boolean;
+    reason?: string;
+  };
 }
 
 export interface ApiError {

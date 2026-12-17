@@ -191,6 +191,28 @@ describe('API Client & Authentication', () => {
     }
   });
 
+  it('strips duplicated leading error code prefixes from FastAPI detail strings', async () => {
+    clearApiKey();
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        detail:
+          'AUTHENTICATION_REQUIRED: AUTHENTICATION_REQUIRED: Valid API key credentials are required in production mode.',
+      }),
+    });
+
+    try {
+      await request('/api/v1/runs');
+      expect.unreachable('Should have thrown 401 ApiClientError');
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(ApiClientError);
+      expect(err.code).toBe('AUTHENTICATION_REQUIRED');
+      expect(err.message).toBe('Valid API key credentials are required in production mode.');
+    }
+  });
+
   it('handles network failure / API unavailable gracefully', async () => {
     global.fetch = vi.fn().mockRejectedValue(new Error('Failed to fetch'));
 

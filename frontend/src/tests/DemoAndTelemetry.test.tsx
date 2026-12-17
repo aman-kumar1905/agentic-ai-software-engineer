@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { NewRunPage } from '../pages/NewRunPage';
+import { OverviewPage } from '../pages/OverviewPage';
 import { RunDetailPage } from '../pages/RunDetailPage';
 import { LiveTerminal } from '../components/runs/LiveTerminal';
 import { demoApi } from '../api/demo';
-import { ApiClientError } from '../api/client';
+import { runsApi } from '../api/runs';
+import { healthApi } from '../api/health';
+import { clearApiKey, ApiClientError } from '../api/client';
 import { DemoPreset } from '../types/api';
 
 vi.mock('../api/demo', () => ({
@@ -179,5 +182,57 @@ describe('Phase 3.2 Demo & Observability UI', () => {
 
     rerender(<LiveTerminal events={[]} status="RUNNING" sandboxMode="local" />);
     expect(screen.getByText('Local Dev Sandbox')).toBeTruthy();
+  });
+
+  it('renders Public Demo Mode on Overview without red auth banners when unauthenticated in demo_local mode', async () => {
+    clearApiKey();
+    vi.spyOn(runsApi, 'listRuns').mockRejectedValue(
+      new ApiClientError({
+        status: 401,
+        code: 'AUTHENTICATION_REQUIRED',
+        message: 'Valid API key credentials are required in production mode.',
+      })
+    );
+    vi.spyOn(healthApi, 'getReadiness').mockResolvedValue({
+      status: 'ready',
+      sandbox_backend: {
+        backend: 'demo_local',
+        available: true,
+        demo_sandbox_mode: true,
+        ready: true,
+      },
+    } as any);
+    mockedGetPresets.mockResolvedValue({
+      demo_sandbox_mode: true,
+      sandbox_mode: 'demo_local',
+      rate_limit_per_hour: 5,
+      remaining_quota: 5,
+      presets: [samplePreset],
+    });
+
+    const onOpenReplay = vi.fn();
+    const onOpenApiKeyModal = vi.fn();
+    render(
+      <OverviewPage
+        onNavigateToNewRun={vi.fn()}
+        onSelectRun={vi.fn()}
+        onOpenReplay={onOpenReplay}
+        onOpenApiKeyModal={onOpenApiKeyModal}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('public-demo-banner')).toBeTruthy();
+      expect(screen.getByTestId('overview-demo-presets')).toBeTruthy();
+    });
+
+    expect(screen.queryByText(/AUTHENTICATION_REQUIRED/i)).toBeNull();
+    expect(screen.getByText('Multi-File Currency & Idempotency Bug')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Instant Replay'));
+    expect(onOpenReplay).toHaveBeenCalledWith(samplePreset.replay);
+
+    fireEvent.click(screen.getByText('Set API Key'));
+    expect(onOpenApiKeyModal).toHaveBeenCalledTimes(1);
   });
 });

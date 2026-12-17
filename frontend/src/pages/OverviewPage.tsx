@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Layers,
   ShieldCheck,
@@ -11,6 +11,10 @@ import {
   GitBranch,
   Terminal,
   Activity,
+  Sparkles,
+  Play,
+  Zap,
+  KeyRound,
 } from 'lucide-react';
 import { useAnalytics } from '../hooks/useAnalytics';
 import { useRunsList } from '../hooks/useRunsList';
@@ -19,11 +23,18 @@ import { ErrorAlert } from '../components/common/ErrorAlert';
 import { StatusPill } from '../components/common/StatusPill';
 import { RunEventsTimeline } from '../components/runs/RunEventsTimeline';
 import { runsApi } from '../api/runs';
+import { demoApi } from '../api/demo';
+import { healthApi } from '../api/health';
+import { getApiKey } from '../api/client';
+import { DemoPreset, DemoReplayPayload, ReadinessCheckResponse } from '../types/api';
 import { TelemetryEvent, RunRecord } from '../types/telemetry';
 
 interface OverviewPageProps {
   onNavigateToNewRun: () => void;
   onSelectRun: (runId: string) => void;
+  onOpenReplay?: (replay: DemoReplayPayload) => void;
+  onRunCreated?: (runId: string) => void;
+  onOpenApiKeyModal?: () => void;
 }
 
 const PIPELINE_STAGES = [
@@ -41,17 +52,81 @@ const PIPELINE_STAGES = [
 export const OverviewPage: React.FC<OverviewPageProps> = ({
   onNavigateToNewRun,
   onSelectRun,
+  onOpenReplay,
+  onRunCreated,
+  onOpenApiKeyModal,
 }) => {
   const { overview, quality, error: analyticsError } = useAnalytics();
-  const { runs, loading: runsLoading, error: runsError } = useRunsList({ limit: 10 });
-  const { runs: pendingApprovalRuns, loading: pendingLoading, error: pendingError } = useRunsList({
+  const {
+    runs,
+    loading: runsLoading,
+    error: runsError,
+    errorStatus: runsErrorStatus,
+  } = useRunsList({ limit: 10 });
+  const {
+    runs: pendingApprovalRuns,
+    loading: pendingLoading,
+    error: pendingError,
+    errorStatus: pendingErrorStatus,
+  } = useRunsList({
     status: 'WAITING_APPROVAL',
     limit: 10,
   });
 
+  const [readiness, setReadiness] = useState<ReadinessCheckResponse | null>(null);
+  const [demoPresets, setDemoPresets] = useState<DemoPreset[]>([]);
+  const [demoLoading, setDemoLoading] = useState<boolean>(true);
+  const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const [timelineRunId, setTimelineRunId] = useState<string | null>(null);
   const [timelineEvents, setTimelineEvents] = useState<TelemetryEvent[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([
+      healthApi.getReadiness().catch(() => null),
+      demoApi.getPresets().catch(() => null),
+    ])
+      .then(([readyResp, presetsResp]) => {
+        if (cancelled) return;
+        if (readyResp) setReadiness(readyResp);
+        if (presetsResp?.presets) setDemoPresets(presetsResp.presets);
+      })
+      .finally(() => {
+        if (!cancelled) setDemoLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const hasApiKey = Boolean(getApiKey());
+  const isAuthFailure = runsErrorStatus === 401 || pendingErrorStatus === 401;
+  const isDemoSandboxBackend = Boolean(readiness?.sandbox_backend?.demo_sandbox_mode);
+  const isPublicDemoMode =
+    !hasApiKey &&
+    (isAuthFailure || isDemoSandboxBackend) &&
+    (demoPresets.length > 0 || isDemoSandboxBackend);
+
+  const handleLaunchLiveDemo = async (preset: DemoPreset) => {
+    setLaunchingPresetId(preset.preset_id);
+    setDemoNotice(null);
+    try {
+      const res = await demoApi.startDemoRun(preset.preset_id);
+      if (res.run_id && onRunCreated) {
+        onRunCreated(res.run_id);
+      }
+    } catch (err: any) {
+      setDemoNotice(
+        err?.message ||
+          'Live AI demo is currently rate-limited or unavailable. Launch Instant Interactive Replay instead.'
+      );
+    } finally {
+      setLaunchingPresetId(null);
+    }
+  };
 
   const handleCopyHash = (hash: string) => {
     navigator.clipboard.writeText(hash);
@@ -83,8 +158,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       commit: 0,
     };
 
-    // Pending approvals always map to approval stage
-    counts.approval = pendingApprovalRuns.length;
+    // Pending approvals always map to approval stage (or demo replays when in public demo mode)
+    const demoWaitingCount =
+      isPublicDemoMode && runs.length === 0
+        ? demoPresets.filter((p) => p.replay?.run_status?.status === 'WAITING_APPROVAL').length
+        : 0;
+    counts.approval = pendingApprovalRuns.length || demoWaitingCount;
 
     // Distribute active running runs
     runs.forEach((r) => {
@@ -105,21 +184,46 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     return counts;
   }, [runs, pendingApprovalRuns]);
 
-  // Derived real metrics
+  // Derived real metrics (fall back to verified demo replays in public demo mode)
+  const demoReplays = useMemo(
+    () => demoPresets.map((p) => p.replay).filter((r): r is DemoReplayPayload => Boolean(r)),
+    [demoPresets]
+  );
+  const useDemoFallbackMetrics = isPublicDemoMode && runs.length === 0 && demoReplays.length > 0;
+
   const passRateStr =
-    quality?.qa_pass_rate != null ? `${Math.round(quality.qa_pass_rate * 100)}%` : '--';
+    quality?.qa_pass_rate != null
+      ? `${Math.round(quality.qa_pass_rate * 100)}%`
+      : useDemoFallbackMetrics
+      ? `${Math.round(
+          (demoReplays.filter((r) => r.run_status?.qa_result?.status === 'PASS').length /
+            demoReplays.length) *
+            100
+        )}%`
+      : '--';
   const avgRevStr =
     quality?.avg_revisions != null
       ? quality.avg_revisions.toFixed(1)
       : quality?.avg_revisions_per_run != null
       ? quality.avg_revisions_per_run.toFixed(1)
+      : useDemoFallbackMetrics
+      ? (
+          demoReplays.reduce((acc, r) => acc + (r.revisions || 0), 0) / demoReplays.length
+        ).toFixed(1)
       : '0.0';
-  const totalVerifiedRuns = overview?.total_runs ?? runs.length;
+  const totalVerifiedRuns =
+    overview?.total_runs ?? (useDemoFallbackMetrics ? demoReplays.length : runs.length);
   const avgDurStr =
     overview?.avg_duration_seconds != null
       ? `${overview.avg_duration_seconds.toFixed(1)}s`
       : overview?.avg_duration_ms != null
       ? `${(overview.avg_duration_ms / 1000).toFixed(1)}s`
+      : useDemoFallbackMetrics
+      ? `${(
+          demoReplays.reduce((acc, r) => acc + (r.latency_ms || 0), 0) /
+          demoReplays.length /
+          1000
+        ).toFixed(2)}s`
       : '--';
   const totalCostStr =
     overview?.total_cost_usd != null
@@ -129,11 +233,65 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       : '$0.0000';
   const totalTokensStr = (overview?.total_tokens || 0).toLocaleString();
 
+  const dedupedPendingError =
+    pendingError && pendingError !== runsError ? pendingError : null;
+
   return (
     <div>
-      {analyticsError && <ErrorAlert message={analyticsError} />}
-      {runsError && <ErrorAlert message={runsError} />}
-      {pendingError && <ErrorAlert message={pendingError} />}
+      {!isPublicDemoMode && analyticsError && <ErrorAlert message={analyticsError} />}
+      {!isPublicDemoMode && runsError && <ErrorAlert message={runsError} />}
+      {!isPublicDemoMode && dedupedPendingError && <ErrorAlert message={dedupedPendingError} />}
+
+      {isPublicDemoMode && (
+        <div
+          className="panel"
+          data-testid="public-demo-banner"
+          style={{
+            marginBottom: '18px',
+            padding: '12px 16px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+            backgroundColor: 'rgba(59, 130, 246, 0.08)',
+            borderColor: 'rgba(59, 130, 246, 0.35)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span
+              style={{
+                fontSize: '10px',
+                fontFamily: 'var(--font-mono)',
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: 'var(--radius-xs)',
+                backgroundColor: 'rgba(59, 130, 246, 0.18)',
+                color: '#93c5fd',
+                letterSpacing: '0.04em',
+              }}
+            >
+              PUBLIC DEMO MODE · demo_local
+            </span>
+            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Viewing verified bundled demo replays (<code>demo_repos/</code>). Operator run history and GitHub PR controls require an API key.
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {onOpenApiKeyModal && (
+              <button
+                type="button"
+                onClick={onOpenApiKeyModal}
+                className="btn btn-secondary"
+                style={{ padding: '6px 12px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <KeyRound size={13} />
+                <span>Set API Key</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Header Deck: Direction 1 Editorial Masthead */}
       <div
@@ -221,6 +379,149 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           })}
         </div>
       </div>
+
+      {/* Public Demo Presets (visible when unauthenticated on demo_local backend) */}
+      {isPublicDemoMode && (
+        <div
+          className="panel"
+          data-testid="overview-demo-presets"
+          style={{ marginBottom: '24px' }}
+        >
+          <div
+            className="panel-header"
+            style={{
+              background: 'var(--bg-surface-elevated)',
+              borderBottom: '1px solid var(--border-subtle)',
+              padding: '12px 18px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Sparkles size={16} color="var(--brand-primary)" />
+              <span style={{ fontWeight: 700, fontSize: '13px', letterSpacing: '0.02em' }}>
+                Interactive Demo Presets (Zero API Key Required)
+              </span>
+            </div>
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              {demoPresets.length} bundled repositories · 6-gate QA + SHA-256 HITL
+            </span>
+          </div>
+
+          <div style={{ padding: '16px' }}>
+            {demoNotice && (
+              <div
+                style={{
+                  marginBottom: '12px',
+                  padding: '10px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  color: 'var(--warning-text)',
+                  fontSize: '12px',
+                }}
+              >
+                {demoNotice}
+              </div>
+            )}
+
+            {demoLoading && demoPresets.length === 0 ? (
+              <LoadingState message="Loading interactive demo presets..." />
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                  gap: '14px',
+                }}
+              >
+                {demoPresets.map((preset) => {
+                  const replay = preset.replay;
+                  const rs = replay?.run_status;
+                  const qaStatus = rs?.qa_result?.status || 'PASS';
+                  const patchHash = rs?.git_diff?.patch_hash || '';
+                  const isLaunching = launchingPresetId === preset.preset_id;
+
+                  return (
+                    <div
+                      key={preset.preset_id}
+                      style={{
+                        padding: '14px',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border-subtle)',
+                        backgroundColor: 'var(--bg-base)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        gap: '12px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-primary)' }}>
+                            {preset.title}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '10px',
+                              fontFamily: 'var(--font-mono)',
+                              padding: '1px 6px',
+                              borderRadius: 'var(--radius-xs)',
+                              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                              color: 'var(--success-text)',
+                              border: '1px solid rgba(16, 185, 129, 0.3)',
+                            }}
+                          >
+                            QA {qaStatus} · 6/6
+                          </span>
+                        </div>
+                        <p style={{ fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 8px 0' }}>
+                          {preset.subtitle}
+                        </p>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '10.5px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                          <span>mode: {rs?.sandbox_mode || 'demo_local'}</span>
+                          {replay?.security_gate_triggered && (
+                            <span style={{ color: 'var(--warning-text)' }}>· security-gate→revise</span>
+                          )}
+                          {patchHash && <span>· sha256:{patchHash.slice(0, 8)}</span>}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={() => replay && onOpenReplay?.(replay)}
+                          disabled={!replay || !onOpenReplay}
+                          className="btn btn-primary"
+                          style={{ flex: 1, padding: '7px 10px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                        >
+                          <Play size={13} />
+                          <span>Instant Replay</span>
+                        </button>
+                        {onRunCreated && (
+                          <button
+                            type="button"
+                            onClick={() => handleLaunchLiveDemo(preset)}
+                            disabled={isLaunching}
+                            className="btn btn-secondary"
+                            style={{ padding: '7px 10px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <Zap size={13} />
+                            <span>{isLaunching ? 'Starting...' : 'Run Live'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Human-In-The-Loop Approval Action Queue */}
       <div className="panel mission-gate-card" style={{ marginBottom: '24px' }}>

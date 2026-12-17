@@ -32,6 +32,7 @@ export const App: React.FC = () => {
     return null;
   });
   const [activeReplay, setActiveReplay] = useState<DemoReplayPayload | null>(null);
+  const [apiKeyModalOpen, setApiKeyModalOpen] = useState(false);
 
   const { runs: pendingApprovalRuns, refetch: refetchPending } = useRunsList({
     status: 'WAITING_APPROVAL',
@@ -74,6 +75,8 @@ export const App: React.FC = () => {
       onNavigate={handleNavigate}
       waitingApprovalCount={pendingApprovalRuns.length}
       onRefresh={refetchPending}
+      apiKeyModalOpen={apiKeyModalOpen}
+      onApiKeyModalOpenChange={setApiKeyModalOpen}
     >
       {selectedRunId ? (
         <RunDetailPage
@@ -89,6 +92,9 @@ export const App: React.FC = () => {
         <OverviewPage
           onNavigateToNewRun={() => handleNavigate('new-run')}
           onSelectRun={handleSelectRun}
+          onOpenReplay={handleOpenReplay}
+          onRunCreated={handleRunCreated}
+          onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
         />
       ) : currentPage === 'new-run' ? (
         <NewRunPage onRunCreated={handleRunCreated} onOpenReplay={handleOpenReplay} />
@@ -113,6 +119,9 @@ export const App: React.FC = () => {
         <OverviewPage
           onNavigateToNewRun={() => handleNavigate('new-run')}
           onSelectRun={handleSelectRun}
+          onOpenReplay={handleOpenReplay}
+          onRunCreated={handleRunCreated}
+          onOpenApiKeyModal={() => setApiKeyModalOpen(true)}
         />
       )}
     </Layout>

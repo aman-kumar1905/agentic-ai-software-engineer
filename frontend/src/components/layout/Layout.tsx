@@ -9,6 +9,8 @@ interface LayoutProps {
   onNavigate: (page: NavPage) => void;
   waitingApprovalCount?: number;
   onRefresh?: () => void;
+  apiKeyModalOpen?: boolean;
+  onApiKeyModalOpenChange?: (open: boolean) => void;
   children: React.ReactNode;
 }
 
@@ -27,10 +29,14 @@ export const Layout: React.FC<LayoutProps> = ({
   onNavigate,
   waitingApprovalCount = 0,
   onRefresh,
+  apiKeyModalOpen,
+  onApiKeyModalOpenChange,
   children,
 }) => {
   const { apiKey, hasApiKey, storageType, context, updateApiKey, clearApiKey } = useAuth();
-  const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
+  const [internalApiKeyModalOpen, setInternalApiKeyModalOpen] = useState(false);
+  const isApiKeyModalOpen = apiKeyModalOpen ?? internalApiKeyModalOpen;
+  const setIsApiKeyModalOpen = onApiKeyModalOpenChange ?? setInternalApiKeyModalOpen;
 
   return (
     <div className="app-shell">

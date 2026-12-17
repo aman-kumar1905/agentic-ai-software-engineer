@@ -12,6 +12,7 @@ export function useRunsList(initialParams?: {
   const [total, setTotal] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
 
   const [statusFilter, setStatusFilterState] = useState<string | undefined>(
     initialParams?.status
@@ -44,6 +45,7 @@ export function useRunsList(initialParams?: {
   const fetchRuns = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorStatus(null);
     try {
       const data = await runsApi.listRuns({
         status: statusFilter || undefined,
@@ -55,6 +57,7 @@ export function useRunsList(initialParams?: {
       setTotal(data.total || 0);
     } catch (err: any) {
       setError(err.message || 'Failed to retrieve runs list');
+      setErrorStatus(typeof err?.status === 'number' ? err.status : null);
     } finally {
       setLoading(false);
     }
@@ -69,6 +72,7 @@ export function useRunsList(initialParams?: {
     total,
     loading,
     error,
+    errorStatus,
     statusFilter,
     setStatusFilter,
     projectFilter,

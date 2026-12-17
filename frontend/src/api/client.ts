@@ -152,7 +152,17 @@ export async function request<T>(
         message = responseData.detail;
         if (message.includes(':')) {
           const parts = message.split(':');
-          code = parts[0].trim();
+          const extractedCode = parts[0].trim();
+          if (extractedCode && /^[A-Z0-9_]+$/.test(extractedCode)) {
+            code = extractedCode;
+            let rest = message;
+            while (rest.startsWith(`${extractedCode}:`)) {
+              rest = rest.slice(extractedCode.length + 1).trim();
+            }
+            if (rest) {
+              message = rest;
+            }
+          }
         }
       } else if (responseData.message) {
         message = responseData.message;
