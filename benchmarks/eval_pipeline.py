@@ -351,6 +351,7 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
 
     orig_cwd = os.getcwd()
     try:
+        import backend.core.config  # noqa: F401 - loads .env before chdir
         from backend.graph.runner import AgentRunner
         from backend.observability.store import TelemetryStore
         from backend.sandbox.runner import authorize_demo_workspace, revoke_demo_workspace
@@ -429,6 +430,24 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
                     if sec_triggered and qa_passed:
                         sec_blocked_and_revised += 1
 
+                node_telem = list(getattr(status_resp, "node_telemetry", None) or [])
+                failover_events = [
+                    {
+                        "node": nt.get("node"),
+                        "provider": nt.get("provider"),
+                        "model": nt.get("model"),
+                        "fallback_chain": nt.get("fallback_chain") or [],
+                    }
+                    for nt in node_telem
+                    if nt.get("fallback_triggered")
+                ]
+                providers_used = sorted({
+                    str(nt.get("provider"))
+                    for nt in node_telem
+                    if nt.get("provider") and nt.get("provider") != "none"
+                })
+                failover_triggered = len(failover_events) > 0
+
                 results.append({
                     "task_id": task["task_id"],
                     "demo_repo": task["demo_repo"],
@@ -437,12 +456,23 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
                     "qa_status": qa_res.status if qa_res else "NONE",
                     "revisions": rev_count,
                     "security_gate_triggered": sec_triggered,
+                    "failover_triggered": failover_triggered,
+                    "failover_events": failover_events,
+                    "providers_used": providers_used,
                     "latency_ms": elapsed_ms,
                     "patch_hash": status_resp.git_diff.patch_hash if status_resp.git_diff else None,
+                    "error_summary": getattr(status_resp, "error_summary", None),
                 })
+                print(
+                    f"[{idx + 1}/{len(tasks)}] {task['task_id']} -> {status_resp.status} "
+                    f"(qa={qa_res.status if qa_res else 'NONE'}, rev={rev_count}, "
+                    f"failover={len(failover_events)}, {elapsed_ms}ms)",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
-                # Capture first representative replay per demo_repo
-                if task["demo_repo"] not in captured_replays and status_resp.status == "WAITING_APPROVAL":
+                # Capture first representative replay per demo_repo (offline harness only)
+                if mode == "offline" and task["demo_repo"] not in captured_replays and status_resp.status == "WAITING_APPROVAL":
                     events = [e.model_dump() for e in store.list_events(run_id, org_id)]
                     captured_replays[task["demo_repo"]] = {
                         "preset_id": task["demo_repo"],
@@ -456,24 +486,44 @@ def run_benchmark(mode: str = "offline") -> Dict[str, Any]:
                     }
 
         n = len(tasks)
+        resolved_count = sum(1 for r in results if r["status"] == "WAITING_APPROVAL" and r["qa_status"] == "PASS")
+        failover_tasks = [r for r in results if r.get("failover_triggered")]
+        failover_recovered_tasks = [
+            r for r in failover_tasks if r["status"] == "WAITING_APPROVAL" and r["qa_status"] == "PASS"
+        ]
+        failover_events_total = sum(len(r.get("failover_events") or []) for r in results)
+
         summary = {
             "execution_mode": "offline_deterministic_llm_real_runner_and_sandbox" if mode == "offline" else "live_llm",
+            "sandbox_mode": "demo_local",
             "total_tasks": n,
+            "tasks_resolved": resolved_count,
             "first_pass_qa_pass_rate": round(first_pass_ok / n, 4) if n else 0.0,
             "post_revision_resolution_rate": round(post_rev_ok / n, 4) if n else 0.0,
             "security_gate_expected_count": sec_expected,
             "security_gate_block_and_safe_revision_rate": round(sec_blocked_and_revised / sec_expected, 4) if sec_expected else 0.0,
+            "runtime_failover_triggered_tasks": len(failover_tasks),
+            "runtime_failover_recovered_tasks": len(failover_recovered_tasks),
+            "runtime_failover_events_total": failover_events_total,
+            "runtime_failover_recovery_rate": (
+                round(len(failover_recovered_tasks) / len(failover_tasks), 4) if failover_tasks else None
+            ),
             "median_latency_ms": _median(latencies),
             "p95_latency_ms": _p95(latencies),
             "tasks": results,
         }
 
-        out_path = REPO_ROOT / "benchmarks" / "results" / "pipeline_metrics.json"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        if mode == "live":
+            out_path = REPO_ROOT / "benchmarks" / "results" / "pipeline_metrics_live.json"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        else:
+            out_path = REPO_ROOT / "benchmarks" / "results" / "pipeline_metrics.json"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
-        replays_path = REPO_ROOT / "benchmarks" / "results" / "demo_replays.json"
-        replays_path.write_text(json.dumps(captured_replays, indent=2) + "\n", encoding="utf-8")
+            replays_path = REPO_ROOT / "benchmarks" / "results" / "demo_replays.json"
+            replays_path.write_text(json.dumps(captured_replays, indent=2) + "\n", encoding="utf-8")
         return summary
     finally:
         os.chdir(orig_cwd)

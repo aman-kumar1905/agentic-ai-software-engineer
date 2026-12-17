@@ -191,24 +191,27 @@ tests/    # backend regression suite (pytest)
 
 All metrics below are measured directly from reproducible scripts in [`benchmarks/`](benchmarks/) and documented with full methodology and reproduction commands in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
-### Hybrid Code Retrieval (`36` queries across `demo_repos/` + `backend/`, local 384-d FAISS)
+### Hybrid Code Retrieval (`36` queries across `demo_repos/` + `backend/`, `local-hashed-dense-384d` FAISS)
 
 | Method | Recall@5 | MRR@5 | P95 Latency |
 | :--- | :---: | :---: | :---: |
-| BM25 Only (`SimpleBM25Index`) | `1.0000` (100.0%) | `0.8981` | `0.414 ms` |
-| Dense FAISS Only (`384d`) | `0.5556` (55.6%) | `0.4676` | `0.150 ms` |
-| **Hybrid RRF (BM25 + FAISS)** | **`0.9722` (97.2%)** | **`0.9167`** | **`0.807 ms`** |
+| BM25 Only (`SimpleBM25Index`) | `1.0000` (100.0%) | `0.8935` | `0.441 ms` |
+| Dense FAISS Only (`384d`) | `0.5556` (55.6%) | `0.4676` | `0.139 ms` |
+| **Hybrid RRF (BM25 + FAISS)** | **`0.9722` (97.2%)** | **`0.9167`** | **`0.721 ms`** |
+| **Hybrid RRF + `QueryRewriter`** | **`0.9722` (97.2%)** | **`0.9167`** | **`0.792 ms`** |
 
 ### End-to-End 10-Task Pipeline & Chaos Failover
 
 | Benchmark Suite | Metric | Measured Result |
 | :--- | :--- | :---: |
-| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | First-Pass QA Pass Rate | `70.0%` (`7/10`) |
-| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Post-Revision Resolution (`<= 3` cycles) | `100.0%` (`10/10`) |
-| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Security-Gate Block & Safe Revision (`2/2`) | `100.0%` |
-| 10-Task Pipeline (`eval_pipeline.py --mode offline`) | Median / P95 Pipeline Latency | `937.66 ms` / `1809.06 ms` |
-| Chaos LLM Failover (`eval_failover.py`) | Transient Timeout/429 Recovery (`nvidia -> groq -> gemini`) | `100.0%` (`+41.24 ms` mean overhead) |
-| Chaos LLM Failover (`eval_failover.py`) | Non-Retryable Auth (401) Fail-Closed Rate | `100.0%` |
+| Live 10-Task Pipeline (`eval_pipeline.py --mode live`, `demo_local`) | Tasks Resolved (`WAITING_APPROVAL` + `qa=PASS`) | `80.0%` (`8/10`; `7/10` first-pass, `8/10` post-revision) |
+| Live 10-Task Pipeline (`eval_pipeline.py --mode live`, `demo_local`) | Security-Gate Block (`2` adversarial tasks) | `2/2` blocked (`FAILED` at `MAX_REVISIONS=3`); `0/2` safe auto-rewrite |
+| Live 10-Task Pipeline (`eval_pipeline.py --mode live`, `demo_local`) | Runtime LLM Failover (`nvidia -> groq`) | `10/10` tasks failed over (`22/22` valid fallback completions; `8/10` resolved) |
+| Live 10-Task Pipeline (`eval_pipeline.py --mode live`, `demo_local`) | Median / P95 Wall Latency | `70051.64 ms` / `360837.60 ms` |
+| Deterministic Baseline (`eval_pipeline.py --mode offline`, `demo_local`) | First-Pass / Post-Revision Resolution | `70.0%` (`7/10`) / `100.0%` (`10/10`) |
+| Deterministic Baseline (`eval_pipeline.py --mode offline`, `demo_local`) | Security-Gate Block & Safe Revision (`2/2`) | `100.0%` (`622.22 ms` median / `1211.48 ms` P95) |
+| Chaos LLM Failover (`eval_failover.py`, `35` trials / `7` scenarios) | Timeout / `429` / `json_validate_failed` / Double-Fault Recovery | `100.0%` (`20/20`, `+34.23 ms` mean overhead) |
+| Chaos LLM Failover (`eval_failover.py`) | Non-Retryable Auth (`401`/`403`) Fail-Closed Rate | `100.0%` (`10/10`) |
 
 ## Local Setup
 

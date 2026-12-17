@@ -1,7 +1,7 @@
 {
   "trials_per_scenario": 5,
   "failover_recovery_success_rate": 1.0,
-  "mean_added_failover_latency_ms": 41.24,
+  "mean_added_failover_latency_ms": 34.23,
   "auth_fail_closed_rate": 1.0,
   "scenarios": [
     {
@@ -10,7 +10,7 @@
       "recovered": 5,
       "failed_closed": 0,
       "recovery_rate": 1.0,
-      "mean_latency_ms": 7.39,
+      "mean_latency_ms": 6.12,
       "sample_fallback_chain": [
         "nvidia"
       ]
@@ -21,7 +21,7 @@
       "recovered": 5,
       "failed_closed": 0,
       "recovery_rate": 1.0,
-      "mean_latency_ms": 37.67,
+      "mean_latency_ms": 35.65,
       "sample_fallback_chain": [
         "nvidia",
         "groq"
@@ -33,7 +33,19 @@
       "recovered": 5,
       "failed_closed": 0,
       "recovery_rate": 1.0,
-      "mean_latency_ms": 31.44,
+      "mean_latency_ms": 29.09,
+      "sample_fallback_chain": [
+        "nvidia",
+        "groq"
+      ]
+    },
+    {
+      "scenario": "json_validate_failed_to_groq",
+      "trials": 5,
+      "recovered": 5,
+      "failed_closed": 0,
+      "recovery_rate": 1.0,
+      "mean_latency_ms": 24.92,
       "sample_fallback_chain": [
         "nvidia",
         "groq"
@@ -45,7 +57,7 @@
       "recovered": 5,
       "failed_closed": 0,
       "recovery_rate": 1.0,
-      "mean_latency_ms": 76.79,
+      "mean_latency_ms": 71.73,
       "sample_fallback_chain": [
         "nvidia",
         "groq",
@@ -58,7 +70,16 @@
       "recovered": 0,
       "failed_closed": 5,
       "recovery_rate": 0.0,
-      "mean_latency_ms": 7.61,
+      "mean_latency_ms": 6.33,
+      "sample_fallback_chain": []
+    },
+    {
+      "scenario": "auth_403_fail_closed",
+      "trials": 5,
+      "recovered": 0,
+      "failed_closed": 5,
+      "recovery_rate": 0.0,
+      "mean_latency_ms": 6.18,
       "sample_fallback_chain": []
     }
   ]

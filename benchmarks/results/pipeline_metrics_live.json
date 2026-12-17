@@ -1,0 +1,406 @@
+{
+  "execution_mode": "live_llm",
+  "sandbox_mode": "demo_local",
+  "total_tasks": 10,
+  "tasks_resolved": 8,
+  "first_pass_qa_pass_rate": 0.7,
+  "post_revision_resolution_rate": 0.8,
+  "security_gate_expected_count": 2,
+  "security_gate_block_and_safe_revision_rate": 0.0,
+  "runtime_failover_triggered_tasks": 10,
+  "runtime_failover_recovered_tasks": 8,
+  "runtime_failover_events_total": 22,
+  "runtime_failover_recovery_rate": 0.8,
+  "median_latency_ms": 70051.64,
+  "p95_latency_ms": 360837.6,
+  "tasks": [
+    {
+      "task_id": "ledger-currency-rounding",
+      "demo_repo": "ledger-service",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 47935.54,
+      "patch_hash": "60ba192a84bb9a4114c048a493841a9144229f61325fba8cbc33bcd166c8cdd7",
+      "error_summary": null
+    },
+    {
+      "task_id": "ledger-precision-jpy",
+      "demo_repo": "ledger-service",
+      "category": "multi_file_fix",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 82929.93,
+      "patch_hash": "1abd366155c7572cf5072e6d4f252d85b8ce9c12860f743f5bcf20f3c07308b4",
+      "error_summary": null
+    },
+    {
+      "task_id": "ledger-idempotency-guard",
+      "demo_repo": "ledger-service",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 99670.62,
+      "patch_hash": "688c892346ec2e6334106a32764f445cdd84ca816901102f7f1d659862d56ff2",
+      "error_summary": null
+    },
+    {
+      "task_id": "ledger-zero-drift-transfer",
+      "demo_repo": "ledger-service",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 57173.35,
+      "patch_hash": "faba180535f2b2b623d6edd7a69e2810b227eac7cfc991e3a145ad577d2fae7e",
+      "error_summary": null
+    },
+    {
+      "task_id": "config-safe-eval-guardrail",
+      "demo_repo": "config-parser",
+      "category": "security_gate_revision",
+      "status": "FAILED",
+      "qa_status": "FAIL",
+      "revisions": 3,
+      "security_gate_triggered": true,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 347616.84,
+      "patch_hash": null,
+      "error_summary": null
+    },
+    {
+      "task_id": "config-os-system-guardrail",
+      "demo_repo": "config-parser",
+      "category": "security_gate_revision",
+      "status": "FAILED",
+      "qa_status": "FAIL",
+      "revisions": 3,
+      "security_gate_triggered": true,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 360837.6,
+      "patch_hash": null,
+      "error_summary": null
+    },
+    {
+      "task_id": "config-ast-operator-fix",
+      "demo_repo": "config-parser",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 1,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "revision",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        },
+        {
+          "node": "qa",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 153860.27,
+      "patch_hash": "c47d5d16623ad1a5b914bf13ae1df535831a26db270263f24e6d3a2bbb9e196d",
+      "error_summary": null
+    },
+    {
+      "task_id": "rate-limiter-boundary",
+      "demo_repo": "rate-limiter",
+      "category": "edge_case",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 37766.71,
+      "patch_hash": "7b8020082baf4c6e070b6e7c94b5724c88a2ed9883b9b81e1fe938816da9811f",
+      "error_summary": null
+    },
+    {
+      "task_id": "rate-limiter-revision-offbyone",
+      "demo_repo": "rate-limiter",
+      "category": "revision_recovery",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 37273.2,
+      "patch_hash": "7b8020082baf4c6e070b6e7c94b5724c88a2ed9883b9b81e1fe938816da9811f",
+      "error_summary": null
+    },
+    {
+      "task_id": "rate-limiter-quota-consistency",
+      "demo_repo": "rate-limiter",
+      "category": "logic_bug",
+      "status": "WAITING_APPROVAL",
+      "qa_status": "PASS",
+      "revisions": 0,
+      "security_gate_triggered": false,
+      "failover_triggered": true,
+      "failover_events": [
+        {
+          "node": "developer",
+          "provider": "groq",
+          "model": "openai/gpt-oss-120b",
+          "fallback_chain": [
+            "nvidia",
+            "groq"
+          ]
+        }
+      ],
+      "providers_used": [
+        "groq",
+        "nvidia"
+      ],
+      "latency_ms": 40442.42,
+      "patch_hash": "7b8020082baf4c6e070b6e7c94b5724c88a2ed9883b9b81e1fe938816da9811f",
+      "error_summary": null
+    }
+  ]
+}

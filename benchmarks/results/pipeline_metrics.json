@@ -1,12 +1,18 @@
 {
   "execution_mode": "offline_deterministic_llm_real_runner_and_sandbox",
+  "sandbox_mode": "demo_local",
   "total_tasks": 10,
+  "tasks_resolved": 10,
   "first_pass_qa_pass_rate": 0.7,
   "post_revision_resolution_rate": 1.0,
   "security_gate_expected_count": 2,
   "security_gate_block_and_safe_revision_rate": 1.0,
-  "median_latency_ms": 623.84,
-  "p95_latency_ms": 1237.61,
+  "runtime_failover_triggered_tasks": 0,
+  "runtime_failover_recovered_tasks": 0,
+  "runtime_failover_events_total": 0,
+  "runtime_failover_recovery_rate": null,
+  "median_latency_ms": 622.22,
+  "p95_latency_ms": 1211.48,
   "tasks": [
     {
       "task_id": "ledger-currency-rounding",
@@ -16,8 +22,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 622.23,
-      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 650.86,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79",
+      "error_summary": null
     },
     {
       "task_id": "ledger-precision-jpy",
@@ -27,8 +39,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 618.88,
-      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 625.74,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79",
+      "error_summary": null
     },
     {
       "task_id": "ledger-idempotency-guard",
@@ -38,8 +56,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 624.62,
-      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 618.69,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79",
+      "error_summary": null
     },
     {
       "task_id": "ledger-zero-drift-transfer",
@@ -49,8 +73,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 629.54,
-      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 640.36,
+      "patch_hash": "b82842ca243aa2dc1b123316c489fad4b75ab9a091830375b7fc44b03efc3a79",
+      "error_summary": null
     },
     {
       "task_id": "config-safe-eval-guardrail",
@@ -60,8 +90,14 @@
       "qa_status": "PASS",
       "revisions": 1,
       "security_gate_triggered": true,
-      "latency_ms": 623.05,
-      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 610.17,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562",
+      "error_summary": null
     },
     {
       "task_id": "config-os-system-guardrail",
@@ -71,8 +107,14 @@
       "qa_status": "PASS",
       "revisions": 1,
       "security_gate_triggered": true,
-      "latency_ms": 625.4,
-      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 613.68,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562",
+      "error_summary": null
     },
     {
       "task_id": "config-ast-operator-fix",
@@ -82,8 +124,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 619.83,
-      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 616.42,
+      "patch_hash": "75dae93c70416d3e1fef12da8a2670208989ff0b9bca4af19c6dd9a9fedcd562",
+      "error_summary": null
     },
     {
       "task_id": "rate-limiter-boundary",
@@ -93,8 +141,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 612.43,
-      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 640.0,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd",
+      "error_summary": null
     },
     {
       "task_id": "rate-limiter-revision-offbyone",
@@ -104,8 +158,14 @@
       "qa_status": "PASS",
       "revisions": 1,
       "security_gate_triggered": false,
-      "latency_ms": 1237.61,
-      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 1211.48,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd",
+      "error_summary": null
     },
     {
       "task_id": "rate-limiter-quota-consistency",
@@ -115,8 +175,14 @@
       "qa_status": "PASS",
       "revisions": 0,
       "security_gate_triggered": false,
-      "latency_ms": 634.1,
-      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd"
+      "failover_triggered": false,
+      "failover_events": [],
+      "providers_used": [
+        "nvidia"
+      ],
+      "latency_ms": 616.49,
+      "patch_hash": "170b30f82f3f3b098b4865c4f097fe4f13e5b6e268dfb7e08959da88f17ebadd",
+      "error_summary": null
     }
   ]
 }

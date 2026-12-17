@@ -6,27 +6,27 @@
   "methods": {
     "bm25_only": {
       "recall_at_5": 1.0,
-      "mrr_at_5": 0.8981,
-      "mean_latency_ms": 0.142,
-      "p95_latency_ms": 0.414
+      "mrr_at_5": 0.8935,
+      "mean_latency_ms": 0.148,
+      "p95_latency_ms": 0.441
     },
     "faiss_only": {
       "recall_at_5": 0.5556,
       "mrr_at_5": 0.4676,
-      "mean_latency_ms": 0.113,
-      "p95_latency_ms": 0.15
+      "mean_latency_ms": 0.151,
+      "p95_latency_ms": 0.139
     },
     "hybrid_rrf": {
       "recall_at_5": 0.9722,
       "mrr_at_5": 0.9167,
-      "mean_latency_ms": 0.277,
-      "p95_latency_ms": 0.807
+      "mean_latency_ms": 0.322,
+      "p95_latency_ms": 0.721
     },
     "hybrid_rrf_rewriter": {
       "recall_at_5": 0.9722,
       "mrr_at_5": 0.9167,
-      "mean_latency_ms": 0.316,
-      "p95_latency_ms": 0.894
+      "mean_latency_ms": 0.36,
+      "p95_latency_ms": 0.792
     }
   }
 }

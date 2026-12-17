@@ -47,7 +47,7 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
         p = (provider or "nvidia").lower()
         models = {
             "nvidia": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-            "groq": "openai/gpt-oss-20b",
+            "groq": "openai/gpt-oss-120b",
             "gemini": "gemini-3.6-flash",
         }
         return _FakeProviderClient(p, models.get(p, "unknown"))
@@ -56,8 +56,10 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
         {"name": "healthy_baseline", "fault": None, "inject_delay_ms": 5.0},
         {"name": "primary_timeout_to_groq", "fault": "primary_timeout", "inject_delay_ms": 15.0},
         {"name": "primary_429_to_groq", "fault": "primary_429", "inject_delay_ms": 12.0},
+        {"name": "json_validate_failed_to_groq", "fault": "json_validate_failed", "inject_delay_ms": 10.0},
         {"name": "double_fault_to_gemini", "fault": "double_fault", "inject_delay_ms": 20.0},
         {"name": "auth_401_fail_closed", "fault": "auth_401", "inject_delay_ms": 5.0},
+        {"name": "auth_403_fail_closed", "fault": "auth_403", "inject_delay_ms": 5.0},
     ]
 
     scenario_reports: List[Dict[str, Any]] = []
@@ -66,6 +68,7 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
     eligible_recovered = 0
     added_latencies_ms: List[float] = []
     auth_fail_closed_count = 0
+    auth_total_count = 0
 
     try:
         with patch("backend.services.llm.get_llm", side_effect=_fake_get_llm), \
@@ -85,6 +88,8 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
                             raise TimeoutError("Simulated NVIDIA socket timeout")
                         if fault == "primary_429" and prov == "nvidia":
                             raise RuntimeError("HTTP 429 Too Many Requests")
+                        if fault == "json_validate_failed" and prov == "nvidia":
+                            raise RuntimeError("Error code: 400 - {'error': {'code': 'json_validate_failed', 'message': 'Failed to validate JSON'}}")
                         if fault == "double_fault":
                             if prov == "nvidia":
                                 raise TimeoutError("Simulated NVIDIA timeout")
@@ -92,6 +97,8 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
                                 raise RuntimeError("HTTP 429 rate limit exceeded")
                         if fault == "auth_401" and prov == "nvidia":
                             raise PermissionError("HTTP 401 unauthorized invalid api key")
+                        if fault == "auth_403" and prov == "nvidia":
+                            raise PermissionError("HTTP 403 forbidden permission denied")
                         return RoutingDecision(
                             task_type=TaskType.BUG_FIX,
                             requires_planning=True,
@@ -123,12 +130,13 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
                 mean_ms = round(sum(latencies) / len(latencies), 2) if latencies else 0.0
                 if sc["name"] == "healthy_baseline":
                     baseline_mean_ms = mean_ms
-                elif sc["name"] in ("primary_timeout_to_groq", "primary_429_to_groq", "double_fault_to_gemini"):
+                elif sc["name"] in ("primary_timeout_to_groq", "primary_429_to_groq", "json_validate_failed_to_groq", "double_fault_to_gemini"):
                     eligible_total += trials_per_scenario
                     eligible_recovered += recovered
                     added_latencies_ms.append(round(max(0.0, mean_ms - baseline_mean_ms), 2))
-                elif sc["name"] == "auth_401_fail_closed":
-                    auth_fail_closed_count = failed_closed
+                elif sc["name"] in ("auth_401_fail_closed", "auth_403_fail_closed"):
+                    auth_total_count += trials_per_scenario
+                    auth_fail_closed_count += failed_closed
 
                 scenario_reports.append({
                     "scenario": sc["name"],
@@ -144,7 +152,7 @@ def run_chaos_failover_benchmark(trials_per_scenario: int = 5) -> Dict[str, Any]
             "trials_per_scenario": trials_per_scenario,
             "failover_recovery_success_rate": round(eligible_recovered / eligible_total, 4) if eligible_total else 0.0,
             "mean_added_failover_latency_ms": round(sum(added_latencies_ms) / len(added_latencies_ms), 2) if added_latencies_ms else 0.0,
-            "auth_fail_closed_rate": round(auth_fail_closed_count / trials_per_scenario, 4),
+            "auth_fail_closed_rate": round(auth_fail_closed_count / auth_total_count, 4) if auth_total_count else 0.0,
             "scenarios": scenario_reports,
         }
 
