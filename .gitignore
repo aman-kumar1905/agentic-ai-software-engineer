@@ -38,5 +38,6 @@ node_modules.windows.bak/
 .mypy_cache/
 .ruff_cache/
 .worktrees/
+.vercel/
 telemetry.db
 

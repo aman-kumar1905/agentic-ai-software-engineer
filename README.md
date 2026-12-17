@@ -5,11 +5,11 @@ An agentic software-engineering control plane: given a natural-language task and
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1c1c1c)
 ![FastAPI](https://img.shields.io/badge/api-FastAPI-009688)
-![CI](https://img.shields.io/github/actions/workflow/status/agentic-ai-software-engineer/agentic-ai-software-engineer/ci.yml?label=CI)
+[![CI](https://github.com/aman-kumar1905/agentic-ai-software-engineer/actions/workflows/ci.yml/badge.svg)](https://github.com/aman-kumar1905/agentic-ai-software-engineer/actions)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-verified-blue)](docs/BENCHMARKS.md)
 [![License](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 
-> **Live Recruiter Demo:** Launch **Instant Interactive Replay** (zero API keys required) or trigger rate-limited live sandboxed runs against the 3 bundled sample repositories (`demo_repos/`) — see [Deployment](#-deployment-render--vercel--ec2-sandbox-worker) to point a Vercel frontend at your Render API.
+> **Live Recruiter Demo:** [**Open Live Control Plane (Vercel)**](https://agentic-ai-software-engineer.vercel.app) · [**Live Backend Readiness (Render)**](https://agentic-ai-software-engineer.onrender.com/health/ready) — Launch **Instant Interactive Replay** (zero API keys required) or trigger rate-limited live sandboxed runs against the 3 bundled sample repositories (`demo_repos/`).
 
 This is not "generate a diff and stop." The pipeline is a durable, resumable state machine: every run persists to a SQLite-backed checkpointer, so a run paused at the human-approval gate survives a server restart and resumes exactly where it left off. Nothing reaches GitHub without an explicit, hash-bound human decision.
 
