@@ -83,9 +83,9 @@
 <path d="M 165 464 C 400 444, 700 444, 725 464" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#arrow)"/>
 <path d="M 345 464 C 400 450, 500 450, 535 464" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="3,3" marker-end="url(#arrow)"/>
 
-<rect x="660" y="570" width="150" height="46" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-width="1.5"/>
+<rect x="650" y="570" width="170" height="46" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-width="1.5"/>
 <text x="735" y="590" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle">revision</text>
-<text x="735" y="607" font-size="10.5" fill="#cbd5e1" text-anchor="middle">bounded, MAX_REVISIONS=3</text>
+<text x="735" y="607" font-size="10" fill="#cbd5e1" text-anchor="middle">bounded, MAX_REVISIONS=3</text>
 <rect x="1240" y="570" width="130" height="46" rx="8" fill="#0f172a" stroke="#a78bfa" stroke-width="1.5"/>
 <text x="1305" y="590" font-size="13" font-weight="700" fill="#f8fafc" text-anchor="middle">approval</text>
 <text x="1305" y="607" font-size="10.5" fill="#cbd5e1" text-anchor="middle">interrupt()</text>
@@ -147,8 +147,8 @@
 <text x="1275" y="1030" font-size="10.5" fill="#cbd5e1" text-anchor="middle">gpt-4o (optional, OPENAI_API_KEY)</text>
 
 <line x1="1055" y1="926" x2="1135" y2="926" stroke="#f87171" stroke-width="1.8" marker-end="url(#arrow-red)"/>
-<text x="1095" y="918" font-size="9.5" font-weight="700" fill="#f87171" text-anchor="middle">timeout/429</text>
-<text x="1095" y="942" font-size="9.5" font-weight="700" fill="#f87171" text-anchor="middle">malformed →</text>
+<text x="1095" y="916" font-size="9" font-weight="700" fill="#f87171" text-anchor="middle">timeout/429</text>
+<text x="1095" y="941" font-size="9" font-weight="700" fill="#f87171" text-anchor="middle">malformed</text>
 <text x="1095" y="1052" font-size="10.5" fill="#fdba74" text-anchor="middle">Credential-checked failover; Pydantic validation never bypassed; 401/403 fail closed</text>
 <line x1="390" y1="844" x2="390" y2="866" stroke="#60a5fa" stroke-width="1.8" marker-end="url(#arrow)"/>
 <line x1="900" y1="844" x2="900" y2="866" stroke="#fb923c" stroke-width="1.8" marker-end="url(#arrow)"/>

@@ -27,11 +27,9 @@ An agentic software-engineering control plane: given a natural-language task and
 | **Chaos LLM Failover (`35` trials / `7` scenarios)** | `100.0%` (`20/20`) transient/`429`/`json_validate_failed` recovery · `100.0%` (`10/10`) `401`/`403` fail-closed | [benchmarks/results/failover_metrics.json](benchmarks/results/failover_metrics.json) |
 | **Automated CI Test Suite (`.github/workflows/ci.yml`)** | `998` backend + `137` sandbox worker + `88` frontend Vitest (`1,223` passing) | [ci.yml](.github/workflows/ci.yml) |
 
-<!-- UI Preview Slot: drop screenshots at docs/screenshots/control-plane.png and docs/screenshots/hitl-approval.png and uncomment below.
 | Control Plane Overview (Public Demo Mode) | SHA-256 HITL Approval & QA Gate View |
 | :---: | :---: |
 | ![Control Plane Overview](docs/screenshots/control-plane.png) | ![HITL Approval Diff](docs/screenshots/hitl-approval.png) |
--->
 
 ## Table of Contents
 
