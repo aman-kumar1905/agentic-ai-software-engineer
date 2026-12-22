@@ -110,11 +110,10 @@ All metrics below are measured directly from reproducible scripts in [`benchmark
 
 - **Primary provider (`LLM_PROVIDER=nvidia`):** `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning` via `langchain-nvidia-ai-endpoints`, with a bounded request timeout (`30.0s` default via `LLM_REQUEST_TIMEOUT_SECONDS`, set to `60s` in `render.yaml`) and process-local concurrency/circuit-breaker protection (`backend/services/nvidia_resilience.py`).
 - **Ordered, credential-checked fallback chain (`_FALLBACK_ORDER` in `backend/services/llm.py`):**
-  - **Active production/benchmark chain (`NVIDIA → Groq → Gemini`):**
-    1. **Groq (`groq`):** `openai/gpt-oss-120b` (`GROQ_API_KEY`, `reasoning_effort="low"`, `qwen/qwen3.8-27b` secondary model fallback in `telemetry.py`)
-    2. **Gemini (`gemini`):** `gemini-3.6-flash` (accepts either `GOOGLE_API_KEY` or `GEMINI_API_KEY` via `get_gemini_api_key()`)
-  - **Optional code adapter (skipped unless keyed):**
-    3. **OpenAI (`openai`, optional — unused without key):** `gpt-4o` (`OPENAI_API_KEY`) — adapter wired and unit-tested, never selected unless `OPENAI_API_KEY` is configured.
+  1. **Groq (`groq`):** `openai/gpt-oss-120b` (`GROQ_API_KEY`, `reasoning_effort="low"`, `qwen/qwen3.8-27b` secondary model fallback in `telemetry.py`)
+  2. **Gemini (`gemini`):** `gemini-3.6-flash` (accepts either `GOOGLE_API_KEY` or `GEMINI_API_KEY` via `get_gemini_api_key()`)
+
+  *Note: An optional `openai` adapter also exists in code for extensibility, but stays unused unless `OPENAI_API_KEY` is explicitly set.*
 - **Fail-closed error classification (`backend/services/errors.py`):**
   - `LLMTimeoutError`, `LLMRateLimitError` (`429`), `LLMTransientError` (`5xx`), and `LLMMalformedResponseError` (including HTTP 400 `json_validate_failed` and `<think>`/fence-wrapped JSON) are eligible for retry/failover.
   - `LLMAuthenticationError` (`401`/`403`) and `LLMInvalidRequestError` fail closed immediately with **0%** fallback.
@@ -171,9 +170,9 @@ The platform separates the public SPA, control-plane API, and optional container
 
 ## Security & Tech Stack
 
-- **Credential & Token Hygiene:** API keys (`NVIDIA_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`) are loaded from environment variables only; `.env` is gitignored. GitHub auth uses process-scoped HTTP headers (never written to `.git/config` or passed to sandboxed subprocesses).
+- **Credential & Token Hygiene:** API keys (`NVIDIA_API_KEY`, `GROQ_API_KEY`, `GOOGLE_API_KEY` / `GEMINI_API_KEY`, `GITHUB_TOKEN`) are loaded from environment variables only; `.env` is gitignored. GitHub auth uses process-scoped HTTP headers (never written to `.git/config` or passed to sandboxed subprocesses).
 - **Tamper-Evident Audit & Auth:** Hash-chained audit logging (`GET /api/v1/audit/events`), strict `AUTH_MODE=production` fail-closed bearer auth, and HMAC-SHA256 + bounded nonce-replay protection for `sandbox_worker/`.
-- **Backend Stack:** Python 3.11+, FastAPI, Uvicorn, LangGraph (`langgraph-checkpoint-sqlite`), LangChain (`langchain-nvidia-ai-endpoints`, `langchain-groq`, `langchain-google-genai`, `langchain-openai`, `langchain-community`), FAISS (`faiss-cpu`), Pydantic, `ruff`, `mypy`, `pytest`.
+- **Backend Stack:** Python 3.11+, FastAPI, Uvicorn, LangGraph (`langgraph-checkpoint-sqlite`), LangChain (`langchain-nvidia-ai-endpoints`, `langchain-groq`, `langchain-google-genai`, `langchain-community`), FAISS (`faiss-cpu`), Pydantic, `ruff`, `mypy`, `pytest`.
 - **Frontend Stack:** React 18, TypeScript, Vite, Vitest + Testing Library.
 - **Infrastructure:** Vercel, Render, Docker / Docker Compose, AWS EC2 (`sandbox_worker/`), SQLite WAL, GitHub Actions.
 
@@ -205,7 +204,7 @@ pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env` and set at minimum `NVIDIA_API_KEY` (and optional `GROQ_API_KEY` / `GOOGLE_API_KEY` or `GEMINI_API_KEY` for the active `NVIDIA → Groq → Gemini` failover chain; `OPENAI_API_KEY` is optional and unused unless set). Never commit `.env`.
+Edit `.env` and set at minimum `NVIDIA_API_KEY` (and optional `GROQ_API_KEY` / `GOOGLE_API_KEY` or `GEMINI_API_KEY` for the active `NVIDIA → Groq → Gemini` failover chain). Never commit `.env`.
 
 ```bash
 # Run test suites
@@ -297,7 +296,7 @@ tests/               # backend pytest suite (998 tests)
 
 ## Limitations & Roadmap
 
-- **External LLM latency & optional fallback keys:** Hosted primary endpoints can exceed the 30s–60s bound; automatic recovery requires configuring at least one fallback credential (`GROQ_API_KEY`, `GOOGLE_API_KEY`/`GEMINI_API_KEY`, or optional `OPENAI_API_KEY`, which stays unused without a key).
+- **External LLM latency & optional fallback keys:** Hosted primary endpoints can exceed the 30s–60s bound; automatic recovery requires configuring at least one fallback credential (`GROQ_API_KEY`, `GOOGLE_API_KEY`/`GEMINI_API_KEY`).
 - **Demo host vs. production Docker isolation:** While hardened Docker container execution (`sandbox_worker/`, `docker_remote`) is implemented and tested, the zero-cost Render Free Tier demo runs `demo_local` strictly confined to `demo_repos/`.
 - **Single-instance SQLite persistence:** SQLite WAL stores (`checkpoints.db`, `telemetry.db`, `repositories.db`, `idempotency.db`) are ephemeral on Render Free Tier (`/tmp/agentic_workspace/`) and designed for single-instance deployment; multi-instance horizontal scaling requires a distributed backend (PostgreSQL/Redis).
 - **Dense embedding endpoint refresh:** `nvidia/nv-embedqa-e5-v5` reached EOL on `2026-08-25`; updating [indexer.py](backend/rag/indexer.py) to a current dense embedding model is queued alongside WebSocket/SSE live streaming, GitHub App installation tokens, and managed cloud secrets.
