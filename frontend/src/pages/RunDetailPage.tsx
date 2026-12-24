@@ -295,13 +295,14 @@ export const RunDetailPage: React.FC<RunDetailPageProps> = ({
       {/* Run Header Info Panel */}
       <div className="panel" style={{ marginBottom: 0 }}>
         <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0 }}>
+            <span className="break-anywhere" style={{ fontSize: '15px', fontWeight: 700, fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>
               {runId}
             </span>
             <StatusPill status={status} />
             {runStatus?.git_diff?.branch_name && (
               <span
+                className="break-anywhere"
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -313,10 +314,11 @@ export const RunDetailPage: React.FC<RunDetailPageProps> = ({
                   padding: '2px 8px',
                   borderRadius: 'var(--radius-xs)',
                   border: '1px solid var(--border-subtle)',
+                  maxWidth: '100%',
                 }}
               >
-                <GitBranch size={11} color="var(--brand-light)" />
-                <span>{runStatus.git_diff.branch_name}</span>
+                <GitBranch size={11} color="var(--brand-light)" style={{ flexShrink: 0 }} />
+                <span className="break-anywhere">{runStatus.git_diff.branch_name}</span>
               </span>
             )}
           </div>

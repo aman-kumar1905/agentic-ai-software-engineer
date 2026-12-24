@@ -158,13 +158,7 @@ export const ApprovalPanel: React.FC<ApprovalPanelProps> = ({
 
       <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: '20px', padding: '20px' }}>
         {/* Verification Sub-Cards (Objective QA & Policy Engine) */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-            gap: '16px',
-          }}
-        >
+        <div className="approval-gates-grid">
           <QAGateCard qaResult={qaResult} />
           <PolicyGateCard policyResult={policyResult} />
         </div>

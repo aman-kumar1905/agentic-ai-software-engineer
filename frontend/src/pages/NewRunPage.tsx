@@ -211,13 +211,7 @@ export const NewRunPage: React.FC<NewRunPageProps> = ({ onRunCreated, onOpenRepl
               Bundled demo presets unavailable cleanly — start the FastAPI backend to load interactive replays.
             </div>
           ) : (
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))',
-                gap: '14px',
-              }}
-            >
+            <div className="responsive-preset-grid">
               {presets.map((preset) => (
                 <div
                   key={preset.preset_id}

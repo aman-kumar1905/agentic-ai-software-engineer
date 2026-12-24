@@ -24,7 +24,7 @@ export const AnalyticsPage: React.FC = () => {
     <div>
       {error && <ErrorAlert message={error} />}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
+      <div className="page-section-header">
         <div>
           <h2 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)' }}>
             Observability & Cost Telemetry

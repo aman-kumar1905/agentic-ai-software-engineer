@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Key, User, Building, RefreshCw, AlertCircle } from 'lucide-react';
+import { Key, User, Building, RefreshCw, AlertCircle, Menu } from 'lucide-react';
 import { TenantContext } from '../../types/tenant';
 import { healthApi } from '../../api/health';
 
@@ -8,6 +8,7 @@ interface HeaderProps {
   tenantContext?: TenantContext | null;
   hasApiKey: boolean;
   onOpenApiKeyModal: () => void;
+  onOpenMobileNav?: () => void;
   onRefresh?: () => void;
 }
 
@@ -16,6 +17,7 @@ export const Header: React.FC<HeaderProps> = ({
   tenantContext,
   hasApiKey,
   onOpenApiKeyModal,
+  onOpenMobileNav,
   onRefresh,
 }) => {
   const [healthStatus, setHealthStatus] = useState<'healthy' | 'unhealthy' | 'checking'>('checking');
@@ -41,59 +43,49 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <header className="top-header">
       <div className="header-title-area">
+        {onOpenMobileNav && (
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            onClick={onOpenMobileNav}
+            aria-label="Open navigation menu"
+          >
+            <Menu size={18} />
+          </button>
+        )}
         <h1 className="header-page-title">{pageTitle}</h1>
       </div>
 
       <div className="header-actions">
         {/* Gateway Health Indicator */}
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '11px',
-            padding: '4px 8px',
-            borderRadius: 'var(--radius-full)',
-            background: 'var(--bg-surface-elevated)',
-            border: '1px solid var(--border-subtle)',
-          }}
+          className="header-status-pill"
           title={healthStatus === 'healthy' ? 'FastAPI Gateway is healthy' : 'FastAPI Gateway unreachable'}
         >
           {healthStatus === 'healthy' ? (
             <>
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: 'var(--success-text)' }} />
-              <span style={{ color: 'var(--text-secondary)' }}>Gateway Online</span>
+              <span style={{ width: '6px', height: '6px', borderRadius: '50%', backgroundColor: 'var(--success-text)', flexShrink: 0 }} />
+              <span style={{ color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>Gateway Online</span>
             </>
           ) : (
             <>
-              <AlertCircle size={12} color="var(--danger-text)" />
-              <span style={{ color: 'var(--danger-text)' }}>Gateway Offline</span>
+              <AlertCircle size={12} color="var(--danger-text)" style={{ flexShrink: 0 }} />
+              <span style={{ color: 'var(--danger-text)', whiteSpace: 'nowrap' }}>Gateway Offline</span>
             </>
           )}
         </div>
 
         {/* Tenant Context Pill */}
         {tenantContext && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '4px 10px',
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--bg-surface-elevated)',
-              border: '1px solid var(--border-subtle)',
-              fontSize: '11px',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)' }}>
-              <Building size={12} />
-              <span>{tenantContext.organization_name || tenantContext.organization_id}</span>
+          <div className="header-tenant-pill">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)', minWidth: 0 }}>
+              <Building size={12} style={{ flexShrink: 0 }} />
+              <span className="header-tenant-text">{tenantContext.organization_name || tenantContext.organization_id}</span>
             </div>
             <span style={{ color: 'var(--text-muted)' }}>•</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-primary)' }}>
-              <User size={12} />
-              <span>{tenantContext.user_name || tenantContext.user_id}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-primary)', minWidth: 0 }}>
+              <User size={12} style={{ flexShrink: 0 }} />
+              <span className="header-tenant-text">{tenantContext.user_name || tenantContext.user_id}</span>
             </div>
             <span
               style={{
@@ -104,6 +96,7 @@ export const Header: React.FC<HeaderProps> = ({
                 fontWeight: 700,
                 fontSize: '9px',
                 textTransform: 'uppercase',
+                flexShrink: 0,
               }}
             >
               {tenantContext.role}
@@ -113,19 +106,21 @@ export const Header: React.FC<HeaderProps> = ({
 
         {/* API Key Modal Button */}
         <button
+          type="button"
           onClick={onOpenApiKeyModal}
           className={`btn btn-sm ${hasApiKey ? 'btn-secondary' : 'btn-primary'}`}
-          style={{ padding: '5px 12px', fontSize: '11px' }}
+          style={{ padding: '6px 12px', fontSize: '11px', whiteSpace: 'nowrap' }}
         >
-          <Key size={13} />
+          <Key size={13} style={{ flexShrink: 0 }} />
           <span>{hasApiKey ? 'API Key Set' : 'Set API Key'}</span>
         </button>
 
         {onRefresh && (
           <button
+            type="button"
             onClick={onRefresh}
-            className="btn btn-secondary btn-sm"
-            style={{ padding: '5px 8px' }}
+            className="btn btn-secondary btn-sm header-refresh-btn"
+            style={{ padding: '6px 9px' }}
             title="Refresh active view"
             aria-label="Refresh view"
           >

@@ -294,19 +294,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       )}
 
       {/* Header Deck: Direction 1 Editorial Masthead */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingBottom: '20px',
-          borderBottom: '1px solid var(--border-subtle)',
-          marginBottom: '20px',
-        }}
-      >
-        <div>
+      <div className="overview-hero">
+        <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Terminal size={18} color="var(--brand-primary)" />
+            <Terminal size={18} color="var(--brand-primary)" style={{ flexShrink: 0 }} />
             <h2
               style={{
                 fontSize: '18px',
@@ -314,6 +305,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 color: 'var(--text-primary)',
                 letterSpacing: '0.02em',
                 margin: 0,
+                minWidth: 0,
               }}
             >
               Autonomous Execution Ledger & Operational Deck
@@ -334,8 +326,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
 
         <button
           onClick={onNavigateToNewRun}
-          className="btn btn-primary"
-          style={{ padding: '8px 16px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}
+          className="btn btn-primary overview-hero-cta"
+          style={{ padding: '8px 16px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}
         >
           <span>Dispatch New Task</span>
           <ArrowRight size={14} />
@@ -431,13 +423,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             {demoLoading && demoPresets.length === 0 ? (
               <LoadingState message="Loading interactive demo presets..." />
             ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-                  gap: '14px',
-                }}
-              >
+              <div className="responsive-preset-grid">
                 {demoPresets.map((preset) => {
                   const replay = preset.replay;
                   const rs = replay?.run_status;
@@ -460,19 +446,21 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       }}
                     >
                       <div>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
-                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-primary)' }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px', marginBottom: '6px' }}>
+                          <span style={{ fontWeight: 700, fontSize: '13px', color: 'var(--text-primary)', minWidth: 0 }}>
                             {preset.title}
                           </span>
                           <span
                             style={{
                               fontSize: '10px',
                               fontFamily: 'var(--font-mono)',
-                              padding: '1px 6px',
+                              padding: '2px 6px',
                               borderRadius: 'var(--radius-xs)',
                               backgroundColor: 'rgba(16, 185, 129, 0.12)',
                               color: 'var(--success-text)',
                               border: '1px solid rgba(16, 185, 129, 0.3)',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
                             }}
                           >
                             QA {qaStatus} · 6/6

@@ -48,7 +48,7 @@ export const QAGateCard: React.FC<QAGateCardProps> = ({ qaResult }) => {
       </div>
 
       <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+        <div className="qa-metrics-pair">
           <div
             style={{
               padding: '10px',

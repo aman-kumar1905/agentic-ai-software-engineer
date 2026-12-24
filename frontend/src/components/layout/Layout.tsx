@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Sidebar, NavPage } from './Sidebar';
 import { Header } from './Header';
 import { ApiKeyModal } from '../auth/ApiKeyModal';
@@ -35,8 +35,18 @@ export const Layout: React.FC<LayoutProps> = ({
 }) => {
   const { apiKey, hasApiKey, storageType, context, updateApiKey, clearApiKey } = useAuth();
   const [internalApiKeyModalOpen, setInternalApiKeyModalOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const isApiKeyModalOpen = apiKeyModalOpen ?? internalApiKeyModalOpen;
   const setIsApiKeyModalOpen = onApiKeyModalOpenChange ?? setInternalApiKeyModalOpen;
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
 
   return (
     <div className="app-shell">
@@ -44,6 +54,8 @@ export const Layout: React.FC<LayoutProps> = ({
         currentPage={currentPage}
         onNavigate={onNavigate}
         waitingApprovalCount={waitingApprovalCount}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
       <div className="main-content">
@@ -52,10 +64,13 @@ export const Layout: React.FC<LayoutProps> = ({
           tenantContext={context}
           hasApiKey={hasApiKey}
           onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
           onRefresh={onRefresh}
         />
 
-        <main className="page-body">{children}</main>
+        <main className="page-body">
+          <div className="page-body-inner">{children}</div>
+        </main>
       </div>
 
       <ApiKeyModal

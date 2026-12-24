@@ -203,26 +203,26 @@ export const RunsPage: React.FC<RunsPageProps> = ({ onSelectRun, onNavigateNewRu
 
         {/* Detailed Search & Filter Selectors */}
         <div className="runs-search-row">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: '240px', flex: 1 }}>
-            <Search size={14} color="var(--text-muted)" />
+          <div className="runs-search-input-wrap">
+            <Search size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
             <input
               type="text"
               className="form-input"
               placeholder="Search by run ID, task prompt, repository, or branch..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              style={{ padding: '6px 10px', fontSize: '12px', width: '100%' }}
+              style={{ padding: '6px 10px', fontSize: '12px', width: '100%', minWidth: 0 }}
               aria-label="Filter runs by keyword"
             />
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Filter size={14} color="var(--text-muted)" />
+          <div className="runs-search-select-wrap">
+            <Filter size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
             <select
               className="form-select"
               value={statusFilter || ''}
               onChange={(e) => setStatusFilter(e.target.value || undefined)}
-              style={{ padding: '6px 12px', fontSize: '12px', minWidth: '170px' }}
+              style={{ padding: '6px 12px', fontSize: '12px', minWidth: '150px', width: '100%' }}
               aria-label="Filter by lifecycle status"
             >
               <option value="">All Statuses</option>

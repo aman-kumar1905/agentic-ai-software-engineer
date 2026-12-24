@@ -34,7 +34,7 @@ export const AuditPage: React.FC = () => {
     <div>
       {error && <ErrorAlert message={error} />}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
+      <div className="page-section-header">
         <div>
           <h2 style={{ fontSize: '18px', fontWeight: 600, color: 'var(--text-primary)' }}>
             Tamper-Evident Audit Event Chain
@@ -140,7 +140,7 @@ export const AuditPage: React.FC = () => {
           subtitle={`Event ID: ${selectedEvent.event_id}`}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div className="audit-detail-grid">
               <div>
                 <span style={{ color: 'var(--text-muted)' }}>Timestamp:</span>
                 <div>{new Date(selectedEvent.timestamp).toLocaleString()}</div>

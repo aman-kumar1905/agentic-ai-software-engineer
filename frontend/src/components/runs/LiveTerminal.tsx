@@ -87,12 +87,14 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
           background: 'var(--terminal-surface)',
           borderBottom: '1px solid var(--terminal-border)',
           display: 'flex',
+          flexWrap: 'wrap',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '8px',
         }}
       >
-        <div className="terminal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Terminal size={14} color="var(--brand-primary)" />
+        <div className="terminal-title" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+          <Terminal size={14} color="var(--brand-primary)" style={{ flexShrink: 0 }} />
           <span style={{ fontWeight: 700, fontSize: '11px', color: 'var(--terminal-text-primary)', letterSpacing: '0.04em' }}>
             EXECUTION TELEMETRY STREAM
           </span>
@@ -101,13 +103,14 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
               fontSize: '10px',
               color: 'var(--terminal-text-muted)',
               fontFamily: 'var(--font-mono)',
+              whiteSpace: 'nowrap',
             }}
           >
             ({events.length} events recorded)
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           <div
             style={{
               display: 'inline-flex',
@@ -121,6 +124,8 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
               border: `1px solid ${isConnected ? 'var(--success-border)' : 'var(--terminal-border)'}`,
               fontFamily: 'var(--font-mono)',
               fontWeight: 600,
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
             }}
           >
             <Radio size={11} className={isConnected ? 'animate-pulse' : ''} />
@@ -218,9 +223,11 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                 className="terminal-line"
                 style={{
                   display: 'flex',
+                  flexWrap: 'wrap',
                   alignItems: 'flex-start',
-                  gap: '8px',
+                  gap: '4px 8px',
                   lineHeight: '1.5',
+                  minWidth: 0,
                 }}
               >
                 <span
@@ -256,7 +263,8 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
                   className="terminal-msg"
                   style={{
                     color: 'var(--terminal-text-primary)',
-                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                    minWidth: 0,
                   }}
                 >
                   {summary}
@@ -297,7 +305,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
 
       {/* Verified Execution Telemetry Footer */}
       <div className="telemetry-grid">
-        <div className="telemetry-cell">
+        <div className="telemetry-cell telemetry-cell-wide">
           <span className="telemetry-cell-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <Activity size={12} />
             Wall Clock Time
@@ -305,7 +313,7 @@ export const LiveTerminal: React.FC<LiveTerminalProps> = ({
           <span className="telemetry-cell-value">{wallClockDuration}</span>
         </div>
 
-        <div className="telemetry-cell">
+        <div className="telemetry-cell telemetry-cell-wide">
           <span className="telemetry-cell-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <ShieldCheck size={12} />
             Isolation
